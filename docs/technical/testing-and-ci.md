@@ -198,9 +198,20 @@ A pipeline schedule on the default branch runs only `deps` and `deps-fix`:
   checked against the release's SHA-256 list), has Claude Code make the
   updates (`ci/deps-fix-prompt.md`; for npm it changes only
   `web/package.json`), refreshes the lock file as `ci/web-lock.sh` does,
-  runs every check, and opens a merge
-  request labelled `patch` (a draft if the checks fail) with a table of the
-  Go advisories fixed (`ci/deps-advisories.sh`). When GitLab refuses the
-  merge request, it asks again up to five times and logs GitLab's answer.
+  runs every check (Claude Code fixes what fails before anything is
+  pushed), and opens a draft merge request labelled `patch` with a table of
+  the Go advisories fixed (`ci/deps-advisories.sh`). When GitLab refuses
+  the merge request, it asks again up to five times and logs GitLab's
+  answer. It then waits for the merge request pipeline. While that fails,
+  Claude Code gets the failed jobs' logs (`ci/deps-repair-prompt.md`),
+  makes the smallest fix, the checks run again and the fix is pushed, which
+  runs the pipeline again; a failure no change fixes (Claude Code changed
+  nothing) gets its failed jobs run again, at most twice. When the
+  pipeline passes, the merge request is marked ready, with a comment
+  listing the fixes. After six fixes, or a pipeline that does not finish
+  within 90 minutes, it stays a draft with a comment saying why. A
+  dependency merge request still open from an earlier week is picked up
+  the same way instead of a new one being opened. The job's timeout is
+  five hours.
   It needs the CI/CD variables `CLAUDE_CODE_OAUTH_TOKEN` and
   `DEPS_BOT_TOKEN`.
