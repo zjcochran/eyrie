@@ -55,12 +55,18 @@ It is down when any of these is true:
 
 **Synology Connected UPS Data** (off) reads the UPS connected to a
 Synology NAS by USB (SYNOLOGY-UPS-MIB, which DSM fills in when its UPS
-support is on) and shows it under **Health**: its model, status (such as
-`on line power, charging`), charge, runtime left, load and input voltage.
-It never makes the monitor down. Its dot is green on line power, yellow
-on battery, on bypass or when the NAS reports no UPS, and red when the
-battery is low or needs replacing, or the UPS is overloaded, off or
-shutting down.
+support is on) and shows it under **Health**, one row each:
+
+| Row | Shows | Yellow | Red |
+| --- | --- | --- | --- |
+| The UPS's model | Its status, such as `On line power, charging` | On battery, on bypass, or the NAS reports no UPS | Battery low or needs replacing; overloaded, off or shutting down |
+| Battery charge | Percent | | Battery low or needs replacing |
+| Runtime left | Hours and minutes | | Battery low |
+| Load | Percent | | Overloaded |
+| Input voltage | Volts | On battery | |
+
+Rows the UPS does not report are left out. The UPS never makes the
+monitor down.
 
 Space is read from net-snmp's `dskTable` (64-bit sizes and inodes) where
 the NAS has the volume there, otherwise from `hrStorageTable`; used space

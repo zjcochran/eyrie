@@ -916,10 +916,16 @@ type StorageUPS struct {
 	Model string `json:"model"`
 	// Status is NUT's status words, such as "OL CHRG".
 	Status string `json:"status"`
-	// State says it in words, with its charge, runtime, load and input.
-	State string `json:"state"`
-	// Level is ok; warn on battery, on bypass or when no UPS is reported;
-	// bad when its battery is low or worn out, it is overloaded or off.
+	// Items are its rows under Health: its status by its model's name,
+	// then each figure it reports.
+	Items []StorageUPSItem `json:"items"`
+}
+
+// StorageUPSItem is one row of a UPS: its status or a figure.
+type StorageUPSItem struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	// Level is ok, warn or bad.
 	Level string `json:"level"`
 }
 
@@ -928,7 +934,11 @@ var upsWords = map[string]string{"OL": "on line power", "OB": "on battery", "LB"
 	"RB": "battery needs replacing", "CHRG": "charging", "DISCHRG": "discharging", "BYPASS": "on bypass", "OVER": "overloaded",
 	"TRIM": "lowering the voltage", "BOOST": "raising the voltage", "CAL": "calibrating", "OFF": "off", "FSD": "shutting down"}
 
-// readUPS reads the UPS connected to a Synology NAS.
+// readUPS reads the UPS connected to a Synology NAS. Its status is warn
+// on battery, on bypass or when no UPS is reported, and bad when its
+// battery is low or worn out, or it is overloaded, off or shutting down;
+// the charge and runtime are bad on a low battery, the charge also on a
+// worn one, the load when overloaded and the input warn on battery.
 func readUPS(w *walker) (*StorageUPS, error) {
 	v := map[string]string{}
 	for _, oid := range []string{oidSynoUPSModel, oidSynoUPSStatus, oidSynoUPSLoad, oidSynoUPSCharge, oidSynoUPSRuntime, oidSynoUPSInput} {
@@ -938,42 +948,42 @@ func readUPS(w *walker) (*StorageUPS, error) {
 		}
 		v[oid] = strings.TrimSpace(x)
 	}
-	u := &StorageUPS{Model: v[oidSynoUPSModel], Status: v[oidSynoUPSStatus], Level: "ok"}
+	u := &StorageUPS{Model: v[oidSynoUPSModel], Status: v[oidSynoUPSStatus]}
 	if u.Model == "" && u.Status == "" {
-		u.State, u.Level = "The NAS reports no UPS: connect one by USB and turn on its UPS support", "warn"
+		u.Items = []StorageUPSItem{{"UPS", "The NAS reports no UPS: connect one by USB and turn on its UPS support", "warn"}}
 		return u, nil
 	}
-	var words []string
-	for _, word := range strings.Fields(u.Status) {
-		words = append(words, cmp.Or(upsWords[word], word))
-		switch word {
-		case "LB", "RB", "OVER", "OFF", "FSD":
-			u.Level = "bad"
-		case "OB", "BYPASS":
-			if u.Level == "ok" {
-				u.Level = "warn"
-			}
-		}
+	words, has := strings.Fields(u.Status), map[string]bool{}
+	var text []string
+	for _, word := range words {
+		has[word] = true
+		text = append(text, cmp.Or(upsWords[word], word))
 	}
+	level := func(bad []string, warn ...string) string {
+		switch {
+		case slices.ContainsFunc(bad, func(w string) bool { return has[w] }):
+			return "bad"
+		case slices.ContainsFunc(warn, func(w string) bool { return has[w] }):
+			return "warn"
+		}
+		return "ok"
+	}
+	status := StorageUPSItem{cmp.Or(u.Model, "UPS"), sentence(strings.Join(text, ", ")), level([]string{"LB", "RB", "OVER", "OFF", "FSD"}, "OB", "BYPASS")}
 	if len(words) == 0 {
-		words, u.Level = []string{"no status"}, "warn"
+		status.Value, status.Level = "No status", "warn"
 	}
-	parts := []string{strings.Join(words, ", ")}
-	figure := func(oid, format string) {
+	u.Items = append(u.Items, status)
+	figure := func(oid, name, format string, lv string) {
 		if f, err := strconv.ParseFloat(v[oid], 64); err == nil {
-			parts = append(parts, fmt.Sprintf(format, f))
+			u.Items = append(u.Items, StorageUPSItem{name, fmt.Sprintf(format, f), lv})
 		}
 	}
-	figure(oidSynoUPSCharge, "%.0f%% charged")
-	if s, err := strconv.ParseFloat(v[oidSynoUPSRuntime], 64); err == nil {
-		parts = append(parts, runtimeText(int64(s))+" left")
+	figure(oidSynoUPSCharge, "Battery charge", "%.0f%%", level([]string{"LB", "RB"}))
+	if sec, err := strconv.ParseFloat(v[oidSynoUPSRuntime], 64); err == nil {
+		u.Items = append(u.Items, StorageUPSItem{"Runtime left", runtimeText(int64(sec)), level([]string{"LB"})})
 	}
-	figure(oidSynoUPSLoad, "%.0f%% load")
-	figure(oidSynoUPSInput, "%.0f V in")
-	u.State = sentence(strings.Join(parts, ", "))
-	if u.Model != "" {
-		u.State = u.Model + ": " + strings.Join(parts, ", ")
-	}
+	figure(oidSynoUPSLoad, "Load", "%.0f%%", level([]string{"OVER"}))
+	figure(oidSynoUPSInput, "Input voltage", "%.0f V", level(nil, "OB"))
 	return u, nil
 }
 
