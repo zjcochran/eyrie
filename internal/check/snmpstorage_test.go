@@ -4,6 +4,8 @@ package check
 
 import (
 	"context"
+	"encoding/binary"
+	"math"
 	"net"
 	"reflect"
 	"slices"
@@ -28,6 +30,8 @@ func nas(values map[string]any) *fakeAgent {
 			}
 		case int:
 			a.values[k] = berInt(int64(v))
+		case float32:
+			a.values[k] = tlv(berOpaque, binary.BigEndian.AppendUint32([]byte{0x9f, 0x78, 4}, math.Float32bits(v)))
 		}
 	}
 	return a
@@ -216,7 +220,8 @@ func TestSNMPStorageDescribe(t *testing.T) {
 		t.Errorf("defaults: %v", f)
 	}
 	s.Volumes, s.IgnoreVolumes, s.MinFreeGB, s.MaxInodePercent = []string{"/volume1"}, []string{"/volume2"}, 100, 5
-	if f := s.describe(); len(f) != 8 || f[2].Value != "/volume1" || f[5].Value != "/volume2" {
+	s.UPS = true
+	if f := s.describe(); len(f) != 9 || f[2].Value != "/volume1" || f[5].Value != "/volume2" || f[8].Value != "Synology's connected UPS data" {
 		t.Errorf("all: %v", f)
 	}
 }
@@ -321,5 +326,79 @@ func TestDiscoverLinuxStorage(t *testing.T) {
 	env.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, context.DeadlineExceeded }
 	if _, err := DiscoverStorage(ctx, env, []byte(`{"host":"nas.example.com"}`)); err == nil || err.Error() != "Timed out" {
 		t.Errorf("dial: %v", err)
+	}
+}
+
+// withUPS adds Synology's UPS figures to a device.
+func withUPS(a *fakeAgent, status string, runtime int) *fakeAgent {
+	for k, v := range nas(map[string]any{oidSynoUPSModel: "Back-UPS 700", oidSynoUPSStatus: status, oidSynoUPSLoad: float32(12),
+		oidSynoUPSCharge: float32(100), oidSynoUPSRuntime: runtime, oidSynoUPSInput: float32(230.1)}).values {
+		a.values[k] = v
+	}
+	return a
+}
+
+func TestSynologyUPS(t *testing.T) {
+	goodSyno := func() *fakeAgent {
+		return healthy(synology(), map[string]int{"1.3.6.1.4.1.6574.2.1.1.13.2": 1, "1.3.6.1.4.1.6574.2.1.1.6.2": 45})
+	}
+	for _, c := range []struct {
+		name     string
+		agent    *fakeAgent
+		settings string
+		want     *StorageUPS
+	}{
+		{"off", withUPS(goodSyno(), "OL", 2700), ``, nil},
+		{"online", withUPS(goodSyno(), "OL CHRG", 2700), `,"ups":true`,
+			&StorageUPS{"Back-UPS 700", "OL CHRG", "Back-UPS 700: on line power, charging, 100% charged, 45 min left, 12% load, 230 V in", "ok"}},
+		{"on battery", withUPS(goodSyno(), "OB DISCHRG", 4000), `,"ups":true`,
+			&StorageUPS{"Back-UPS 700", "OB DISCHRG", "Back-UPS 700: on battery, discharging, 100% charged, 1 h 7 min left, 12% load, 230 V in", "warn"}},
+		{"low", withUPS(goodSyno(), "OB LB XYZ", 60), `,"ups":true`,
+			&StorageUPS{"Back-UPS 700", "OB LB XYZ", "Back-UPS 700: on battery, battery low, XYZ, 100% charged, 1 min left, 12% load, 230 V in", "bad"}},
+		{"none", goodSyno(), `,"ups":true`,
+			&StorageUPS{"", "", "The NAS reports no UPS: connect one by USB and turn on its UPS support", "warn"}},
+	} {
+		env := testEnv()
+		env.Dial = pipeDial(c.agent.serve, nil)
+		r := run(t, env, "snmp-storage", `{"host":"nas.example.com"`+c.settings+`}`)
+		if !r.OK || r.Storage == nil || !reflect.DeepEqual(r.Storage.UPS, c.want) {
+			t.Errorf("%s: %+v, UPS %+v", c.name, r, r.Storage.UPS)
+		}
+	}
+	// No status, no model's name.
+	a := goodSyno()
+	a.values[oidSynoUPSStatus] = berString([]byte(" "))
+	a.values[oidSynoUPSCharge] = berString([]byte("80"))
+	a.values[oidSynoUPSModel] = berString([]byte(""))
+	a.values[oidSynoUPSRuntime] = berInt(1)
+	env := testEnv()
+	env.Dial = pipeDial(a.serve, nil)
+	if r := run(t, env, "snmp-storage", `{"host":"nas.example.com","ups":true}`); r.Storage == nil || r.Storage.UPS == nil ||
+		r.Storage.UPS.State != "The NAS reports no UPS: connect one by USB and turn on its UPS support" {
+		t.Errorf("blank: %+v", r)
+	}
+	a.values[oidSynoUPSModel] = berString([]byte("UPS"))
+	if r := run(t, env, "snmp-storage", `{"host":"nas.example.com","ups":true}`); r.Storage == nil ||
+		r.Storage.UPS.State != "UPS: no status, 80% charged, 0 min left" || r.Storage.UPS.Level != "warn" {
+		t.Errorf("no status: %+v", r.Storage.UPS)
+	}
+}
+
+func TestOpaqueFloat(t *testing.T) {
+	double := binary.BigEndian.AppendUint64([]byte{0x9f, 0x79, 8}, math.Float64bits(229.75))
+	for _, c := range []struct {
+		tag  byte
+		in   []byte
+		want string
+	}{
+		{berOpaque, binary.BigEndian.AppendUint32([]byte{0x9f, 0x78, 4}, math.Float32bits(230.1)), "230.1"},
+		{berOpaque, double, "229.75"},
+		{berOpaque, []byte{0x9f, 0x78, 4, 1}, "9f:78:04:01"},
+		{berOctets, double, "9f:79:08:40:6c:b8:00:00:00:00:00"},
+		{berOpaque, []byte("text"), "text"},
+	} {
+		if v, ok := snmpValue(c.tag, c.in); !ok || v != c.want {
+			t.Errorf("% x: %q", c.in, v)
+		}
 	}
 }

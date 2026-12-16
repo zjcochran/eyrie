@@ -171,6 +171,7 @@ export const fields: Record<string, Field[]> = {
     { key: 'max_inode_percent', label: 'Highest inode use (%)', kind: 'number', min: 0, max: 100, placeholder: 'no limit', help: 'Only from net-snmp disk lines' },
     { key: 'max_celsius', label: 'Highest disk temperature (°C)', kind: 'number', min: 1, max: 150, placeholder: '50' },
     { key: 'repairing_down', label: 'Down while a volume is being repaired or rebuilt', kind: 'check' },
+    { key: 'ups', label: 'Synology Connected UPS Data', kind: 'check' },
     ...snmpV3,
   ],
   docker: [

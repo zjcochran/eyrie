@@ -3,8 +3,10 @@
 package check
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -188,6 +190,9 @@ func snmpValue(tag byte, c []byte) (string, bool) {
 		v, _ := berIntValue(c)
 		return strconv.FormatInt(v, 10), true
 	case berOctets, berOpaque:
+		if f, ok := opaqueFloat(tag, c); ok {
+			return f, true
+		}
 		if printable(c) {
 			return string(c), true
 		}
@@ -214,6 +219,21 @@ func snmpValue(tag byte, c []byte) (string, bool) {
 		return "end of MIB view", false
 	}
 	return fmt.Sprintf("a value of type 0x%02x", tag), true
+}
+
+// opaqueFloat reads a float or a double wrapped in an Opaque, as net-snmp
+// sends them (Synology's UPS figures, for one): the tag 0x9f78 or 0x9f79,
+// the length, then the IEEE 754 bytes; written as a number.
+func opaqueFloat(tag byte, c []byte) (string, bool) {
+	switch {
+	case tag != berOpaque || len(c) < 3 || c[0] != 0x9f:
+	case c[1] == 0x78 && c[2] == 4 && len(c) == 7:
+		f := float64(math.Float32frombits(binary.BigEndian.Uint32(c[3:])))
+		return strconv.FormatFloat(f, 'f', -1, 32), true
+	case c[1] == 0x79 && c[2] == 8 && len(c) == 11:
+		return strconv.FormatFloat(math.Float64frombits(binary.BigEndian.Uint64(c[3:])), 'f', -1, 64), true
+	}
+	return "", false
 }
 
 func printable(b []byte) bool {

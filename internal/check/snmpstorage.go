@@ -47,6 +47,9 @@ type SNMPStorage struct {
 	// RepairingDown makes a volume being repaired or rebuilt down; it is
 	// up by default, as its failure was already down.
 	RepairingDown bool `json:"repairing_down"`
+	// UPS reads the UPS connected to a Synology NAS and shows it with the
+	// device's health; it never makes the monitor down.
+	UPS bool `json:"ups"`
 }
 
 func (s *SNMPStorage) normalize() error {
@@ -96,6 +99,9 @@ func (s *SNMPStorage) describe() []Fact {
 	if s.MaxInodePercent > 0 {
 		f = append(f, Fact{"Highest inode use", strconv.Itoa(s.MaxInodePercent) + "%"})
 	}
+	if s.UPS {
+		f = append(f, Fact{"UPS", "Synology's connected UPS data"})
+	}
 	return f
 }
 
@@ -114,6 +120,11 @@ func (c *storageChecker) Check(ctx context.Context) Result {
 	d := &StorageDevice{}
 	if err := d.read(w); err != nil {
 		return failErr(err)
+	}
+	if c.s.UPS {
+		if d.UPS, err = readUPS(w); err != nil {
+			return failErr(err)
+		}
 	}
 	ok, msg := c.s.judge(d)
 	return Result{OK: ok, Message: msg, Latency: time.Since(start), Storage: d}
@@ -747,6 +758,8 @@ type StorageDevice struct {
 	Temps       []StorageTemp    `json:"temps"`
 	System      *StorageState    `json:"system,omitempty"`
 	Commands    []StorageCommand `json:"commands"`
+	// UPS: only when a monitor reads it.
+	UPS *StorageUPS `json:"ups,omitempty"`
 }
 
 // skipVolumes are the mount points of a system's own memory and devices,
@@ -883,4 +896,92 @@ func bigMul(a, b int64) int64 {
 		return 1<<63 - 1
 	}
 	return p.Int64()
+}
+
+// UPS.
+
+// Synology's UPS MIB: what the UPS connected to the NAS by USB reports,
+// as DSM reads it with NUT. Its figures are floats in an Opaque.
+const (
+	oidSynoUPSModel   = "1.3.6.1.4.1.6574.4.1.1.0"
+	oidSynoUPSStatus  = "1.3.6.1.4.1.6574.4.2.1.0"
+	oidSynoUPSLoad    = "1.3.6.1.4.1.6574.4.2.12.1.0"
+	oidSynoUPSCharge  = "1.3.6.1.4.1.6574.4.3.1.1.0"
+	oidSynoUPSRuntime = "1.3.6.1.4.1.6574.4.3.6.1.0"
+	oidSynoUPSInput   = "1.3.6.1.4.1.6574.4.4.1.1.0"
+)
+
+// StorageUPS is how the UPS connected to a NAS is.
+type StorageUPS struct {
+	Model string `json:"model"`
+	// Status is NUT's status words, such as "OL CHRG".
+	Status string `json:"status"`
+	// State says it in words, with its charge, runtime, load and input.
+	State string `json:"state"`
+	// Level is ok; warn on battery, on bypass or when no UPS is reported;
+	// bad when its battery is low or worn out, it is overloaded or off.
+	Level string `json:"level"`
+}
+
+// upsWords names NUT's status words.
+var upsWords = map[string]string{"OL": "on line power", "OB": "on battery", "LB": "battery low", "HB": "battery high",
+	"RB": "battery needs replacing", "CHRG": "charging", "DISCHRG": "discharging", "BYPASS": "on bypass", "OVER": "overloaded",
+	"TRIM": "lowering the voltage", "BOOST": "raising the voltage", "CAL": "calibrating", "OFF": "off", "FSD": "shutting down"}
+
+// readUPS reads the UPS connected to a Synology NAS.
+func readUPS(w *walker) (*StorageUPS, error) {
+	v := map[string]string{}
+	for _, oid := range []string{oidSynoUPSModel, oidSynoUPSStatus, oidSynoUPSLoad, oidSynoUPSCharge, oidSynoUPSRuntime, oidSynoUPSInput} {
+		x, err := w.get(oid)
+		if err != nil {
+			return nil, err
+		}
+		v[oid] = strings.TrimSpace(x)
+	}
+	u := &StorageUPS{Model: v[oidSynoUPSModel], Status: v[oidSynoUPSStatus], Level: "ok"}
+	if u.Model == "" && u.Status == "" {
+		u.State, u.Level = "The NAS reports no UPS: connect one by USB and turn on its UPS support", "warn"
+		return u, nil
+	}
+	var words []string
+	for _, word := range strings.Fields(u.Status) {
+		words = append(words, cmp.Or(upsWords[word], word))
+		switch word {
+		case "LB", "RB", "OVER", "OFF", "FSD":
+			u.Level = "bad"
+		case "OB", "BYPASS":
+			if u.Level == "ok" {
+				u.Level = "warn"
+			}
+		}
+	}
+	if len(words) == 0 {
+		words, u.Level = []string{"no status"}, "warn"
+	}
+	parts := []string{strings.Join(words, ", ")}
+	figure := func(oid, format string) {
+		if f, err := strconv.ParseFloat(v[oid], 64); err == nil {
+			parts = append(parts, fmt.Sprintf(format, f))
+		}
+	}
+	figure(oidSynoUPSCharge, "%.0f%% charged")
+	if s, err := strconv.ParseFloat(v[oidSynoUPSRuntime], 64); err == nil {
+		parts = append(parts, runtimeText(int64(s))+" left")
+	}
+	figure(oidSynoUPSLoad, "%.0f%% load")
+	figure(oidSynoUPSInput, "%.0f V in")
+	u.State = sentence(strings.Join(parts, ", "))
+	if u.Model != "" {
+		u.State = u.Model + ": " + strings.Join(parts, ", ")
+	}
+	return u, nil
+}
+
+// runtimeText writes a battery's runtime in hours and minutes.
+func runtimeText(s int64) string {
+	m := (s + 30) / 60
+	if m < 60 {
+		return strconv.FormatInt(m, 10) + " min"
+	}
+	return fmt.Sprintf("%d h %d min", m/60, m%60)
 }
