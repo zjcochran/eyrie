@@ -48,6 +48,8 @@
   const d = $derived(storage?.device ?? null);
   const maxPct = $derived(limit(settings, 'max_percent', 90));
   const maxC = $derived(limit(settings, 'max_celsius', 50));
+  // The UPS only while the monitor reads it.
+  const ups = $derived(settings.ups === true ? d?.ups : undefined);
   const ignored = $derived(Array.isArray(settings.ignore_volumes) ? (settings.ignore_volumes as string[]) : []);
   const temp = (name: string) => d?.temps?.find((t) => t.name === name)?.celsius;
   // Disks by name, with their health and temperature, from either table.
@@ -133,8 +135,11 @@
         {#each d.commands ?? [] as c (c.name)}
           <li><i class={c.status === 0 ? 'ok' : 'bad'}></i><span class="name mono">{c.name}</span><span class="state muted">{c.output || `exit status ${c.status}`}</span></li>
         {/each}
+        {#if ups}
+          <li><i class={ups.level}></i><span class="name">UPS</span><span class="state muted">{ups.state}</span></li>
+        {/if}
       </ul>
-      {#if !d.pools?.length && !d.system && !d.commands?.length}<p class="muted">The device reports no volume or system health.</p>{/if}
+      {#if !d.pools?.length && !d.system && !d.commands?.length && !ups}<p class="muted">The device reports no volume or system health.</p>{/if}
     </section>
   </div>
 

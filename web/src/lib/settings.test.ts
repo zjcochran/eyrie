@@ -48,6 +48,7 @@ describe('toSettings', () => {
       volumes: ['/volume1', '/volume2'],
       max_celsius: 55,
       repairing_down: false,
+      ups: false,
     });
   });
   it('reads maps and status codes', () => {

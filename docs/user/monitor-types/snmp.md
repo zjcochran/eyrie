@@ -77,8 +77,10 @@ its interfaces in one go, use [Discovery](../discovery.md#network-devices-snmp).
 | Privacy | none | none, DES or AES (AES-128), with its password; needs authentication |
 | Context name | | Version 3, optional |
 
-Values: integers, counters, gauges and time ticks as numbers; text as is,
-other bytes as hex (`02:00:00:00:00:01`); OIDs and IP addresses dotted.
+Values: integers, counters, gauges and time ticks as numbers; floats and
+doubles that net-snmp wraps in an Opaque (Synology's UPS figures, for
+one) as decimal numbers, such as `230.1`; text as is, other bytes as hex
+(`02:00:00:00:00:01`); OIDs and IP addresses dotted.
 For version 3, Eyrie learns the agent's engine ID first, and retries once
 with the agent's time if its clock is outside the time window.
 

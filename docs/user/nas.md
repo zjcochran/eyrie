@@ -37,7 +37,10 @@ NAS offers it: version 1 and 2c send the community in the clear.
 then either **SNMPv1, SNMPv2c service** with a community, or **SNMPv3
 service** with a user name, SHA and a password, and AES with a password.
 Volumes are named as in the space table, `/volume1`; the health tables
-name them `Volume 1` and `Storage Pool 1`, and disks `Disk 1`.
+name them `Volume 1` and `Storage Pool 1`, and disks `Disk 1`. For a UPS
+connected by USB, turn on **Control Panel → Hardware & Power → UPS →
+Enable UPS support** and tick the monitor's **Synology Connected UPS
+Data**.
 
 ## QNAP QTS and QuTS hero
 

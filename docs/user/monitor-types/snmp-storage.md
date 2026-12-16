@@ -53,6 +53,15 @@ It is down when any of these is true:
 | The system | Synology: the system, power or a fan has failed; QNAP: a fan or a power supply has | |
 | A command snmpd runs | It did not exit with 0 | Every `extend` line in the NAS's `snmpd.conf` is checked. |
 
+**Synology Connected UPS Data** (off) reads the UPS connected to a
+Synology NAS by USB (SYNOLOGY-UPS-MIB, which DSM fills in when its UPS
+support is on) and shows it under **Health**: its model, status (such as
+`on line power, charging`), charge, runtime left, load and input voltage.
+It never makes the monitor down. Its dot is green on line power, yellow
+on battery, on bypass or when the NAS reports no UPS, and red when the
+battery is low or needs replacing, or the UPS is overloaded, off or
+shutting down.
+
 Space is read from net-snmp's `dskTable` (64-bit sizes and inodes) where
 the NAS has the volume there, otherwise from `hrStorageTable`; used space
 is counted as `df` counts it, and sizes are in decimal units (1 TB = 10¹²
@@ -75,7 +84,8 @@ The monitor's page shows the NAS instead of response times:
   once by the shortest path.
 - **Disks**: each disk's health and temperature, by name (Disk 2 before
   Disk 10).
-- **Health**: each volume or pool by name, the system and each command.
+- **Health**: each volume or pool by name, the system and each command,
+  and the UPS while **Synology Connected UPS Data** is on.
 - **Volume use** and **Disk temperature**: a line per volume and per disk
   over 24 hours, 7 or 30 days, with the limit marked and a dot at each
   line's latest value.
