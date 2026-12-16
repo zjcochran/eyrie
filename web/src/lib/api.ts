@@ -286,7 +286,7 @@ export interface Storage {
     system?: StorageState;
     commands: { name: string; status: number; output: string }[] | null;
     /** Only when the monitor reads Synology's connected UPS data. */
-    ups?: { model: string; status: string; state: string; level: 'ok' | 'warn' | 'bad' };
+    ups?: { model: string; status: string; items: { name: string; value: string; level: 'ok' | 'warn' | 'bad' }[] | null };
   } | null;
   history: { at: string; volumes: Record<string, number>; temps: Record<string, number> }[];
 }

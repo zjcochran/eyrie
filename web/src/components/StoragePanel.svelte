@@ -135,9 +135,9 @@
         {#each d.commands ?? [] as c (c.name)}
           <li><i class={c.status === 0 ? 'ok' : 'bad'}></i><span class="name mono">{c.name}</span><span class="state muted">{c.output || `exit status ${c.status}`}</span></li>
         {/each}
-        {#if ups}
-          <li><i class={ups.level}></i><span class="name">UPS</span><span class="state muted">{ups.state}</span></li>
-        {/if}
+        {#each ups?.items ?? [] as u (u.name)}
+          <li><i class={u.level}></i><span class="name">{u.name}</span><span class="state muted">{u.value}</span></li>
+        {/each}
       </ul>
       {#if !d.pools?.length && !d.system && !d.commands?.length && !ups}<p class="muted">The device reports no volume or system health.</p>{/if}
     </section>

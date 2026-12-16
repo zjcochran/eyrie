@@ -342,6 +342,10 @@ func TestSynologyUPS(t *testing.T) {
 	goodSyno := func() *fakeAgent {
 		return healthy(synology(), map[string]int{"1.3.6.1.4.1.6574.2.1.1.13.2": 1, "1.3.6.1.4.1.6574.2.1.1.6.2": 45})
 	}
+	type it = StorageUPSItem
+	figures := func(charge, runtime, load, input string) []it {
+		return []it{{"Battery charge", "100%", charge}, {"Runtime left", runtime, charge}, {"Load", "12%", load}, {"Input voltage", "230 V", input}}
+	}
 	for _, c := range []struct {
 		name     string
 		agent    *fakeAgent
@@ -350,13 +354,14 @@ func TestSynologyUPS(t *testing.T) {
 	}{
 		{"off", withUPS(goodSyno(), "OL", 2700), ``, nil},
 		{"online", withUPS(goodSyno(), "OL CHRG", 2700), `,"ups":true`,
-			&StorageUPS{"Back-UPS 700", "OL CHRG", "Back-UPS 700: on line power, charging, 100% charged, 45 min left, 12% load, 230 V in", "ok"}},
+			&StorageUPS{"Back-UPS 700", "OL CHRG", append([]it{{"Back-UPS 700", "On line power, charging", "ok"}}, figures("ok", "45 min", "ok", "ok")...)}},
 		{"on battery", withUPS(goodSyno(), "OB DISCHRG", 4000), `,"ups":true`,
-			&StorageUPS{"Back-UPS 700", "OB DISCHRG", "Back-UPS 700: on battery, discharging, 100% charged, 1 h 7 min left, 12% load, 230 V in", "warn"}},
-		{"low", withUPS(goodSyno(), "OB LB XYZ", 60), `,"ups":true`,
-			&StorageUPS{"Back-UPS 700", "OB LB XYZ", "Back-UPS 700: on battery, battery low, XYZ, 100% charged, 1 min left, 12% load, 230 V in", "bad"}},
+			&StorageUPS{"Back-UPS 700", "OB DISCHRG", append([]it{{"Back-UPS 700", "On battery, discharging", "warn"}}, figures("ok", "1 h 7 min", "ok", "warn")...)}},
+		{"low", withUPS(goodSyno(), "OB LB OVER XYZ", 60), `,"ups":true`,
+			&StorageUPS{"Back-UPS 700", "OB LB OVER XYZ", append([]it{{"Back-UPS 700", "On battery, battery low, overloaded, XYZ", "bad"}},
+				figures("bad", "1 min", "bad", "warn")...)}},
 		{"none", goodSyno(), `,"ups":true`,
-			&StorageUPS{"", "", "The NAS reports no UPS: connect one by USB and turn on its UPS support", "warn"}},
+			&StorageUPS{"", "", []it{{"UPS", "The NAS reports no UPS: connect one by USB and turn on its UPS support", "warn"}}}},
 	} {
 		env := testEnv()
 		env.Dial = pipeDial(c.agent.serve, nil)
@@ -374,12 +379,12 @@ func TestSynologyUPS(t *testing.T) {
 	env := testEnv()
 	env.Dial = pipeDial(a.serve, nil)
 	if r := run(t, env, "snmp-storage", `{"host":"nas.example.com","ups":true}`); r.Storage == nil || r.Storage.UPS == nil ||
-		r.Storage.UPS.State != "The NAS reports no UPS: connect one by USB and turn on its UPS support" {
+		len(r.Storage.UPS.Items) != 1 || r.Storage.UPS.Items[0].Name != "UPS" {
 		t.Errorf("blank: %+v", r)
 	}
 	a.values[oidSynoUPSModel] = berString([]byte("UPS"))
-	if r := run(t, env, "snmp-storage", `{"host":"nas.example.com","ups":true}`); r.Storage == nil ||
-		r.Storage.UPS.State != "UPS: no status, 80% charged, 0 min left" || r.Storage.UPS.Level != "warn" {
+	want := []it{{"UPS", "No status", "warn"}, {"Battery charge", "80%", "ok"}, {"Runtime left", "0 min", "ok"}}
+	if r := run(t, env, "snmp-storage", `{"host":"nas.example.com","ups":true}`); r.Storage == nil || !reflect.DeepEqual(r.Storage.UPS.Items, want) {
 		t.Errorf("no status: %+v", r.Storage.UPS)
 	}
 }
