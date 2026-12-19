@@ -3,6 +3,8 @@
 package api
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -41,8 +43,39 @@ func redirect(w http.ResponseWriter, r *http.Request, page, key, msg string) {
 // ssoSecret opens the saved client secret.
 func (s *Server) ssoSecret(o sso.Settings) (string, error) { return s.Secrets.Open(o.ClientSecret) }
 
-// ssoLogin starts a sign-in at the provider. With link=1, a signed-in user
-// links their account instead.
+// The cookie that ties a single sign-on sign-in to the browser that started
+// it: the callback is refused without it, so a callback link made in one
+// browser signs nobody in from another.
+const (
+	ssoCookie = "eyrie_sso"
+	ssoPath   = "/auth/oidc"
+)
+
+// ssoStart begins a sign-in (link 0) or the linking of a user's account at
+// the provider: it gives the browser its ssoCookie and returns the
+// provider's URL to send it to.
+func (s *Server) ssoStart(w http.ResponseWriter, r *http.Request, o sso.Settings, next string, link int64) (string, error) {
+	secret, err := s.ssoSecret(o)
+	if err != nil {
+		return "", err
+	}
+	b := make([]byte, 32)
+	rand.Read(b)
+	browser := base64.RawURLEncoding.EncodeToString(b)
+	auth, err := s.sso.Start(r.Context(), o, secret, s.callbackURL(r), next, link, browser)
+	if err != nil {
+		return "", err
+	}
+	// Lax: the provider sends the browser back from another site.
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: Secure is set from s.secure(r)
+		Name: ssoCookie, Value: browser, Path: ssoPath, HttpOnly: true, Secure: s.secure(r),
+		SameSite: http.SameSiteLaxMode, MaxAge: int(sso.LoginTTL.Seconds()),
+	})
+	return auth, nil
+}
+
+// ssoLogin starts a sign-in at the provider. Linking an account does not
+// start here: a link anyone can send must not change an account.
 func (s *Server) ssoLogin(w http.ResponseWriter, r *http.Request) {
 	o, err := s.ssoSettings(r)
 	if err != nil {
@@ -53,31 +86,45 @@ func (s *Server) ssoLogin(w http.ResponseWriter, r *http.Request) {
 		invalid(w, http.StatusNotFound, "Single sign-on is off.")
 		return
 	}
-	next, link := safeNext(r.URL.Query().Get("next")), int64(0)
 	if r.URL.Query().Get("link") == "1" {
-		sess, err := s.loadSession(r)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		if sess == nil {
-			redirect(w, r, loginPage, "", "")
-			return
-		}
-		next, link = accountPage, sess.User.ID
-	}
-	secret, err := s.ssoSecret(o)
-	if err != nil {
-		s.fail(w, r, err)
+		redirect(w, r, accountPage, "error", "Link your account from this page.")
 		return
 	}
-	auth, err := s.sso.Start(r.Context(), o, secret, s.callbackURL(r), next, link)
+	auth, err := s.ssoStart(w, r, o, safeNext(r.URL.Query().Get("next")), 0)
 	if err != nil {
 		s.Log.Warn("cannot start a single sign-on sign-in", "err", err)
 		redirect(w, r, loginPage, "error", capitalize(err.Error())+".")
 		return
 	}
 	http.Redirect(w, r, auth, http.StatusFound) //nolint:gosec // G710: the provider's sign-in URL, from its discovery document
+}
+
+// linkStart is the answer of POST /api/v1/account/sso: where to send the
+// browser.
+type linkStart struct {
+	URL string `json:"url"`
+}
+
+// linkSSO starts linking the signed-in user's account at the provider. It
+// is a POST with the session's CSRF token, unlike a sign-in, since it ends
+// in a changed account.
+func (s *Server) linkSSO(w http.ResponseWriter, r *http.Request) {
+	o, err := s.ssoSettings(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !o.Enabled {
+		invalid(w, http.StatusNotFound, "Single sign-on is off.")
+		return
+	}
+	auth, err := s.ssoStart(w, r, o, accountPage, sessionFrom(r).User.ID)
+	if err != nil {
+		s.Log.Warn("cannot start linking a single sign-on account", "err", err)
+		invalid(w, http.StatusBadGateway, capitalize(err.Error())+".")
+		return
+	}
+	writeJSON(w, http.StatusOK, linkStart{auth})
 }
 
 // ssoCallback finishes a sign-in: verify, then sign in, create or link.
@@ -97,7 +144,12 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	l, err := s.sso.Finish(ctx, o, secret, s.callbackURL(r), r.URL.Query())
+	var browser string
+	if c, err := r.Cookie(ssoCookie); err == nil {
+		browser = c.Value
+	}
+	s.clearCookie(w, r, ssoCookie, ssoPath)
+	l, err := s.sso.Finish(ctx, o, secret, s.callbackURL(r), r.URL.Query(), browser)
 	var refused *sso.Refused
 	switch {
 	case errors.As(err, &refused):

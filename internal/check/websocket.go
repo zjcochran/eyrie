@@ -151,6 +151,7 @@ func wsDial(ctx context.Context, env *Env, raw string, h http.Header, insecure, 
 	hu.Scheme = strings.Replace(u.Scheme, "ws", "http", 1)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, hu.String(), nil)
 	req.Header = h.Clone()
+	hostHeader(req)
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Sec-WebSocket-Key", key)
@@ -162,7 +163,10 @@ func wsDial(ctx context.Context, env *Env, raw string, h http.Header, insecure, 
 		conn.Close()
 		return nil, "", state, connError(ctx, err)
 	}
-	br := bufio.NewReader(conn)
+	// The answer's headers are limited; the messages after them have
+	// limits of their own.
+	lc := &limitConn{Conn: conn, left: maxTalk}
+	br := bufio.NewReader(lc)
 	resp, err := http.ReadResponse(br, req)
 	if err == nil {
 		resp.Body.Close()
@@ -179,6 +183,7 @@ func wsDial(ctx context.Context, env *Env, raw string, h http.Header, insecure, 
 		conn.Close()
 		return nil, resp.Status, state, errors.New("the server's Sec-WebSocket-Accept is wrong")
 	}
+	lc.left = -1
 	conn.SetDeadline(time.Time{}) //nolint:errcheck,gosec // a failure shows as a timeout
 	return &wsConn{conn: conn, r: br}, resp.Status, state, nil
 }
@@ -186,6 +191,32 @@ func wsDial(ctx context.Context, env *Env, raw string, h http.Header, insecure, 
 func wsAccept(key string) string {
 	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")) //nolint:gosec // G401: RFC 6455
 	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+// maxTalk is the most read of a server's lines and headers in one check.
+const maxTalk = 1 << 20
+
+var errTooMuch = errors.New("the server sent more than Eyrie reads")
+
+// limitConn is a connection of which at most left bytes are read; below
+// 0: any number.
+type limitConn struct {
+	net.Conn
+	left int64
+}
+
+func (c *limitConn) Read(p []byte) (int, error) {
+	if c.left == 0 {
+		return 0, errTooMuch
+	}
+	if c.left > 0 && int64(len(p)) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.Conn.Read(p)
+	if c.left > 0 {
+		c.left -= int64(n)
+	}
+	return n, err
 }
 
 // connError says what went wrong on a connection.

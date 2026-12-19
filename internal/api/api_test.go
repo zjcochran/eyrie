@@ -403,3 +403,26 @@ func fakeProc() func(string) ([]byte, error) {
 		return nil, fs.ErrNotExist
 	}
 }
+
+// A failure is logged by its route, so a push token stays out of the log,
+// and only a signed-in user is told what failed.
+func TestFail(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	e.st.Close()
+	resp, body := e.client().do("GET", "/api/push/s3cr3t-push-token", nil)
+	if resp.StatusCode != http.StatusInternalServerError || strings.TrimSpace(string(body)) != `{"error":"Something went wrong."}` {
+		t.Errorf("a failed push: %d %s", resp.StatusCode, body)
+	}
+	if log := e.log.String(); !strings.Contains(log, `route="GET /api/push/{token}"`) || strings.Contains(log, "s3cr3t-push-token") {
+		t.Errorf("log %s", log)
+	}
+	// With a session, the answer says what failed.
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/monitors", nil)
+	r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, &store.Session{}))
+	rec := httptest.NewRecorder()
+	e.s.fail(rec, r, errors.New("the disk is full"))
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "Something went wrong: the disk is full") {
+		t.Errorf("a failure with a session: %d %s", rec.Code, rec.Body)
+	}
+}

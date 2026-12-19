@@ -148,6 +148,9 @@ type Agent struct {
 	// Reconnect is how long the agent waits before following events again
 	// when their stream breaks, or asking for jobs again after an error.
 	Reconnect time.Duration
+	// ListWait is how long listing the workloads may take before the agent
+	// reports that it failed.
+	ListWait time.Duration
 	// Env is how checks reach the network; nil: the agent runs no checks.
 	Env *check.Env
 
@@ -178,6 +181,7 @@ func New(cfg Config, lister workload.Lister, events Events, log *slog.Logger) *A
 		Cfg: cfg, Lister: lister, Events: events, Log: log, Now: time.Now,
 		HTTP:        &http.Client{Timeout: 30 * time.Second},
 		ReportEvery: agentauth.ReportEvery, Settle: 2 * time.Second, Reconnect: 5 * time.Second,
+		ListWait: 20 * time.Second,
 	}
 }
 
@@ -287,6 +291,10 @@ func (a *Agent) heartbeat() {
 // key.
 var errRefused = errors.New("refused by Eyrie")
 
+// errInvalid is Eyrie answering that the request itself is wrong: sending
+// it again cannot work.
+var errInvalid = errors.New("Eyrie answered 400 Bad Request") //nolint:staticcheck // ST1005: Eyrie is a name
+
 // do sends a signed request.
 func (a *Agent) do(ctx context.Context, path string, body any) error {
 	return a.call(ctx, path, body, nil)
@@ -331,6 +339,8 @@ func (a *Agent) send(req *http.Request, out any) error {
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return fmt.Errorf("%w: %s", errRefused, msg())
+	case resp.StatusCode == http.StatusBadRequest:
+		return fmt.Errorf("%w: %s", errInvalid, msg())
 	case resp.StatusCode >= 300:
 		return fmt.Errorf("Eyrie answered %s: %s", resp.Status, msg()) //nolint:staticcheck // ST1005: Eyrie is a name
 	case out != nil:
@@ -431,7 +441,11 @@ func (a *Agent) watch(ctx context.Context, changed chan<- struct{}) {
 // wait before the next report beyond the usual: long after a refusal.
 func (a *Agent) reportOnce(ctx context.Context) time.Duration {
 	rep := agentauth.Report{Version: a.Cfg.Version, Platform: a.Cfg.Platform, Hostname: a.Cfg.Hostname, Workloads: []workload.Workload{}}
-	ws, err := a.Lister.List(ctx)
+	// With a time limit: a platform that does not answer (a hung Docker
+	// daemon) is reported as an error, and the agent stays online.
+	lctx, cancel := context.WithTimeout(ctx, a.ListWait)
+	ws, err := a.Lister.List(lctx)
+	cancel()
 	if err != nil {
 		rep.Error = err.Error()
 		a.Log.Warn("cannot list the workloads", "err", err)
@@ -474,10 +488,17 @@ func (a *Agent) rotateLoop(ctx context.Context) {
 
 // rotate makes a new key and gives it to Eyrie. The new key is saved
 // before it is sent, so a rotation cut short is finished at the next
-// start.
+// start. A key left in key.next by an earlier try is sent again instead of
+// a new one: Eyrie may have taken it although its answer was lost, and
+// would then refuse any other.
 func (a *Agent) rotate(ctx context.Context) error {
 	a.rot.Lock()
 	defer a.rot.Unlock()
+	if b, err := os.ReadFile(a.path(nextKeyFile)); err == nil {
+		if k, err := agentauth.ParseKey(string(b)); err == nil {
+			return a.sendRotation(ctx, k)
+		}
+	}
 	k, err := agentauth.NewKey()
 	if err != nil {
 		return err
@@ -495,6 +516,10 @@ func (a *Agent) sendRotation(ctx context.Context, k agentauth.Key) error {
 	ts := a.Now().Unix()
 	req := agentauth.RotateRequest{NewKey: k.Public().String(), TS: ts, Proof: k.Sign(agentauth.RotationProof(id, k.Public(), ts))}
 	if err := a.do(ctx, agentauth.PathRotate, req); err != nil {
+		if errors.Is(err, errInvalid) {
+			// Eyrie will never take this key: the next try makes another.
+			os.Remove(a.path(nextKeyFile)) //nolint:errcheck,gosec // the next try overwrites it
+		}
 		return err
 	}
 	if err := os.Rename(a.path(nextKeyFile), a.path(keyFile)); err != nil {

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zjcochran/eyrie/internal/agentauth"
 	"github.com/zjcochran/eyrie/internal/store"
 )
 
@@ -606,5 +607,167 @@ func TestMonitorSecrets(t *testing.T) {
 	body["clear_secrets"] = []string{"secret"}
 	if code, msg := admin.errorOf("PUT", path, body); code != http.StatusUnprocessableEntity || !strings.Contains(msg, "shared secret") {
 		t.Errorf("required: %d %s", code, msg)
+	}
+}
+
+// stream opens the event stream as c (or with header) and returns a channel
+// that closes when the server ends it.
+func (c *client) stream(header ...string) <-chan string {
+	c.e.t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, c.e.srv.URL+"/api/v1/events", nil)
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		c.e.t.Fatal(err)
+	}
+	c.e.t.Cleanup(func() { resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		c.e.t.Fatalf("event stream: %d", resp.StatusCode)
+	}
+	lines := make(chan string, 1000)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			select {
+			case lines <- sc.Text():
+			default:
+			}
+		}
+	}()
+	return lines
+}
+
+// ended waits for a stream to end, or reports that it did not.
+func ended(t *testing.T, what string, lines <-chan string) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case _, open := <-lines:
+			if !open {
+				return
+			}
+		case <-deadline:
+			t.Errorf("the stream is still open after %s", what)
+			return
+		}
+	}
+}
+
+// keptAlive waits for a keepalive: the stream outlived a check of its
+// session or token.
+func keptAlive(t *testing.T, lines <-chan string) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case l, open := <-lines:
+			if !open {
+				t.Fatal("the stream ended while its session was good")
+			}
+			if l == ": keepalive" {
+				return
+			}
+		case <-deadline:
+			t.Fatal("no keepalive")
+		}
+	}
+}
+
+// An event stream ends when its session or API token does: it is checked
+// again at every keepalive.
+func TestEventsEndWithSession(t *testing.T) {
+	e := newEnv(t)
+	e.s.keepalive = 20 * time.Millisecond
+	admin := e.setup()
+	bob, u := e.addUser(admin, "bob", "viewer")
+	var tok newToken
+	admin.call("POST", "/api/v1/tokens", map[string]string{"name": "ci"}, &tok)
+
+	out, disabled, revoked := admin.stream(), bob.stream(), e.client().stream("Authorization", "Bearer "+tok.Token)
+	keptAlive(t, out)
+	keptAlive(t, disabled)
+	keptAlive(t, revoked)
+
+	if code := admin.call("PATCH", fmt.Sprintf("/api/v1/users/%d", u.ID), map[string]bool{"disabled": true}, nil); code != http.StatusOK {
+		t.Fatalf("disable bob: %d", code)
+	}
+	ended(t, "its user was disabled", disabled)
+	if code := admin.call("DELETE", fmt.Sprintf("/api/v1/tokens/%d", tok.ID), nil, nil); code != http.StatusNoContent {
+		t.Fatalf("revoke: %d", code)
+	}
+	ended(t, "its token was revoked", revoked)
+	keptAlive(t, out)
+	admin.do("POST", "/api/v1/logout", nil)
+	ended(t, "signing out", out)
+}
+
+// Stop ends the requests that stay open, so the web server can shut down.
+func TestStop(t *testing.T) {
+	e, admin, a := agentEnv(t)
+	e.s.jobsWait = time.Minute
+	lines := admin.stream()
+	jobs := make(chan int, 1)
+	go func() {
+		code, _ := a.post(agentauth.PathJobs, struct{}{})
+		jobs <- code
+	}()
+	time.Sleep(100 * time.Millisecond) // the agent waits for a job
+	e.s.Stop()
+	e.s.Stop() // twice is fine
+	ended(t, "Stop", lines)
+	select {
+	case code := <-jobs:
+		if code != http.StatusOK {
+			t.Errorf("the agent's wait ended with %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the agent still waits for jobs after Stop")
+	}
+}
+
+// A refused channel or tag leaves the monitor as it was: nothing is saved
+// for the engine not to know.
+func TestUpdateMonitorRefusedLinks(t *testing.T) {
+	e := newEnv(t)
+	admin := e.setup()
+	m := create(t, admin, portMonitor("DB"))
+	var tag tagView
+	if code := admin.call("POST", "/api/v1/tags", map[string]string{"name": "prod", "color": "#2563eb"}, &tag); code != http.StatusCreated {
+		t.Fatalf("tag: %d", code)
+	}
+	path := fmt.Sprintf("/api/v1/monitors/%d", m.ID)
+	one := map[string]any{"id": tag.ID, "value": ""}
+	for what, links := range map[string]map[string]any{
+		"no notification channel 9999": {"channels": []int64{9999}},
+		"no tag 9999":                  {"tags": []map[string]any{{"id": 9999, "value": ""}}},
+		"given twice":                  {"tags": []map[string]any{one, one}},
+		"at most 100 characters":       {"tags": []map[string]any{{"id": tag.ID, "value": strings.Repeat("x", 101)}}},
+	} {
+		change := portMonitor("Database")
+		change["interval"] = 120
+		for k, v := range links {
+			change[k] = v
+		}
+		if code, msg := admin.errorOf("PUT", path, change); code != http.StatusUnprocessableEntity || !strings.Contains(msg, what) {
+			t.Errorf("%s: %d %q", what, code, msg)
+		}
+		var got monitorView
+		if admin.call("GET", path, nil, &got); got.Name != "DB" || got.Interval != 60 || len(got.Tags) != 0 {
+			t.Errorf("%s: the monitor changed: %q every %v s, tags %v", what, got.Name, got.Interval, got.Tags)
+		}
+		if saved, err := e.st.MonitorByID(context.Background(), m.ID); err != nil || saved.Name != "DB" {
+			t.Errorf("%s: saved as %q %v", what, saved.Name, err)
+		}
+	}
+	// Good ones are saved with the rest.
+	change := portMonitor("Database")
+	change["tags"] = []map[string]any{one}
+	var got monitorView
+	if code := admin.call("PUT", path, change, &got); code != http.StatusOK || got.Name != "Database" || len(got.Tags) != 1 {
+		t.Errorf("update with a tag: %d %+v", code, got)
 	}
 }

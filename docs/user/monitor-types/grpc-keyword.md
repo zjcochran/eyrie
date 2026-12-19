@@ -57,7 +57,7 @@ Use it for gRPC services, for example their standard health check.
 | Service | | Its full name, with the package: `shop.v1.Health` |
 | Method | | A unary method, such as `Check` |
 | Request (JSON) | `{}` | By field name or JSON name |
-| Metadata | | One per line, `name: value`, sent as headers |
+| Metadata | | One per line, `name: value`, sent as headers. `host` sets the request's authority. |
 | Keyword | | Must be in the answer as JSON; empty, any answer is up |
 | Up when the keyword is missing | off | As for HTTP(S) keyword |
 

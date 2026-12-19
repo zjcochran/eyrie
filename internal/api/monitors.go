@@ -334,6 +334,39 @@ func (s *Server) setTags(r *http.Request, id int64, b monitorBody) error {
 	return s.Engine.ReloadMaintenance(r.Context())
 }
 
+// checkLinks checks a body's channels and tags as SetMonitorChannels and
+// SetMonitorTags will, without saving anything.
+func (s *Server) checkLinks(ctx context.Context, b monitorBody) error {
+	if b.Channels != nil {
+		for _, id := range *b.Channels {
+			if _, err := s.Store.ChannelByID(ctx, id); errors.Is(err, store.ErrNotFound) {
+				return &store.InvalidError{Msg: fmt.Sprintf("there is no notification channel %d", id)}
+			} else if err != nil {
+				return err
+			}
+		}
+	}
+	if b.Tags == nil {
+		return nil
+	}
+	seen := map[int64]bool{}
+	for _, t := range *b.Tags {
+		if len([]rune(strings.TrimSpace(t.Value))) > 100 {
+			return &store.InvalidError{Msg: "a tag's value must be at most 100 characters"}
+		}
+		if seen[t.ID] {
+			return &store.InvalidError{Msg: fmt.Sprintf("tag %d is given twice", t.ID)}
+		}
+		seen[t.ID] = true
+		if _, err := s.Store.TagByID(ctx, t.ID); errors.Is(err, store.ErrNotFound) {
+			return &store.InvalidError{Msg: fmt.Sprintf("there is no tag %d", t.ID)}
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func seconds(f float64) time.Duration { return time.Duration(f * float64(time.Second)) }
 
 // apply checks a body and puts it into m. Errors are meant for people.
@@ -500,18 +533,30 @@ func (s *Server) updateMonitor(w http.ResponseWriter, r *http.Request) {
 		invalid(w, http.StatusUnprocessableEntity, capitalize(err.Error())+".")
 		return
 	}
+	// Channels and tags are checked before anything is saved: a refused
+	// one must not leave the new settings in the database only.
+	if err := s.checkLinks(r.Context(), b); err != nil {
+		s.storeError(w, r, err)
+		return
+	}
 	m, err := s.Store.UpdateMonitor(r.Context(), m, s.now())
 	if err != nil {
 		s.storeError(w, r, err)
 		return
 	}
 	if b.Channels != nil {
-		if err := s.Store.SetMonitorChannels(r.Context(), m.ID, *b.Channels); err != nil {
-			s.storeError(w, r, err)
-			return
-		}
+		err = s.Store.SetMonitorChannels(r.Context(), m.ID, *b.Channels)
 	}
-	if err := s.setTags(r, m.ID, b); err != nil {
+	if err == nil {
+		err = s.setTags(r, m.ID, b)
+	}
+	if err != nil {
+		// The monitor is saved, so the engine runs it as saved whatever
+		// went wrong with the rest.
+		if uerr := s.Engine.Upsert(r.Context(), m); uerr != nil {
+			s.Log.Error("cannot tell the engine about a changed monitor", "monitor", m.Name, "err", uerr)
+		}
+		s.hub.publish("monitors", map[string]int64{"id": m.ID})
 		s.storeError(w, r, err)
 		return
 	}

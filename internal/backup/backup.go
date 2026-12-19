@@ -14,6 +14,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,6 +46,35 @@ var (
 	ErrNotBackup = errors.New("this is not an Eyrie backup file")
 	ErrDecrypt   = errors.New("wrong passphrase, or the file is damaged")
 )
+
+// ErrTooLarge is returned by Encode for a backup that Decode would refuse:
+// it is not written, so no backup that cannot be restored looks made.
+var ErrTooLarge = errors.New("the backup would be larger than Eyrie restores (a file of 128 MB, 1 GiB of data): choose less history")
+
+// The limits in effect; tests lower them.
+var (
+	maxFile    int64 = MaxFile
+	maxDecoded int64 = MaxDecoded
+)
+
+// fileOverhead is more than the file holds besides its data: the JSON
+// around it, the metadata and the key's parameters.
+const fileOverhead = 4096
+
+// capWriter passes on at most limit bytes, then fails with ErrTooLarge.
+type capWriter struct {
+	w     io.Writer
+	limit int64
+	n     int64
+}
+
+func (c *capWriter) Write(p []byte) (int, error) {
+	if c.n+int64(len(p)) > c.limit {
+		return 0, ErrTooLarge
+	}
+	c.n += int64(len(p))
+	return c.w.Write(p)
+}
 
 // Meta describes a backup.
 type Meta struct {
@@ -96,13 +126,18 @@ func Encode(w io.Writer, meta Meta, snap store.Snapshot, passphrase string) erro
 	if len(passphrase) < MinPassphrase {
 		return fmt.Errorf("the passphrase must be at least %d characters", MinPassphrase)
 	}
+	// Decode reads at most maxDecoded bytes of the payload and maxFile of
+	// the file, whose data is in base64: more than either is refused here.
 	var plain bytes.Buffer
 	zw := gzip.NewWriter(&plain)
-	if err := json.NewEncoder(zw).Encode(payload{Meta: meta, Data: snap}); err != nil {
+	if err := json.NewEncoder(&capWriter{w: zw, limit: maxDecoded}).Encode(payload{Meta: meta, Data: snap}); err != nil {
 		return err
 	}
 	if err := zw.Close(); err != nil {
 		return err
+	}
+	if sealed := int64(plain.Len()) + 16; int64(base64.StdEncoding.EncodedLen(int(sealed)))+fileOverhead > maxFile {
+		return ErrTooLarge
 	}
 	kdf := KDF{Name: "argon2id", Salt: make([]byte, 16), Time: kdfTime, Memory: kdfMemory, Threads: kdfThreads}
 	rand.Read(kdf.Salt)
@@ -122,7 +157,7 @@ func Encode(w io.Writer, meta Meta, snap store.Snapshot, passphrase string) erro
 // Decode reads an encrypted backup file.
 func Decode(r io.Reader, passphrase string) (Meta, store.Snapshot, error) {
 	var f file
-	if err := json.NewDecoder(io.LimitReader(r, MaxFile)).Decode(&f); err != nil || f.Format != FormatName {
+	if err := json.NewDecoder(io.LimitReader(r, maxFile)).Decode(&f); err != nil || f.Format != FormatName {
 		return Meta{}, store.Snapshot{}, ErrNotBackup
 	}
 	if f.Version != Version {
@@ -148,7 +183,7 @@ func Decode(r io.Reader, passphrase string) (Meta, store.Snapshot, error) {
 	if err != nil {
 		return Meta{}, store.Snapshot{}, ErrDecrypt
 	}
-	dec := json.NewDecoder(io.LimitReader(zr, MaxDecoded))
+	dec := json.NewDecoder(io.LimitReader(zr, maxDecoded))
 	dec.UseNumber() // keep integers exact
 	var p payload
 	if err := dec.Decode(&p); err != nil {

@@ -29,12 +29,18 @@
   const days = { '24h': 1, '7d': 7, '30d': 30 };
   const periods = ['24h', '7d', '30d'] as const;
 
+  // Counts the loads, so that only the latest answer is shown.
+  let loading = 0;
   async function load() {
+    const n = ++loading;
     try {
-      storage = await api.storage(id, days[period]);
+      const s = await api.storage(id, days[period]);
+      if (n !== loading) return;
+      storage = s;
       now = Date.now();
       error = '';
     } catch (e) {
+      if (n !== loading) return;
       error = message(e);
     }
   }

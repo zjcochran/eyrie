@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { announcement, beatSummary, chartSummary, statusWords, textSizes, visions, when } from './access.ts';
+import { announcement, beatSummary, chartSummary, daysSummary, statusWords, textSizes, visions, when } from './access.ts';
 import type { Beat, Status } from './api.ts';
 import { millis } from './format.ts';
 
@@ -74,5 +74,15 @@ describe('announcement', () => {
   it('is quiet for a first check that is up', () => {
     assert.equal(announcement('Web', 'unknown', beat('up', true)), '');
     assert.equal(announcement('Web', 'unknown', beat('down', true)), 'Web is down.');
+  });
+});
+
+describe('daysSummary', () => {
+  it('says a bar of days in words', () => {
+    const days = [{ uptime: 1 }, { uptime: 0.9995 }, { uptime: 0.97 }, { uptime: 0 }, { uptime: null }];
+    assert.equal(daysSummary(days, 0.99123), 'Uptime of the last 5 days: 99.12%. Not fully up on 2 days.');
+    assert.equal(daysSummary([{ uptime: 1 }], 1), 'Uptime of the last 1 day: 100%. No day with downtime.');
+    assert.equal(daysSummary([{ uptime: 0.5 }], 0.5), 'Uptime of the last 1 day: 50.00%. Not fully up on 1 day.');
+    assert.equal(daysSummary([], null), 'Uptime of the last 0 days: no data. No day with downtime.');
   });
 });

@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"net/http"
 	"sort"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/zjcochran/eyrie/internal/agentauth"
 	"github.com/zjcochran/eyrie/internal/check"
+	"github.com/zjcochran/eyrie/internal/workload"
 )
 
 func TestJobs(t *testing.T) {
@@ -63,5 +65,33 @@ func TestRunJobResult(t *testing.T) {
 	a.send1(ctx, "10", check.Result{OK: true, Latency: -1, Storage: &check.StorageDevice{Name: "nas"}})
 	if got := e.got(); len(got) != 2 || !strings.Contains(string(got[1].Storage), `"name":"nas"`) {
 		t.Errorf("storage %+v", got)
+	}
+}
+
+// panicky is a platform whose listing panics.
+type panicky struct{}
+
+func (panicky) List(context.Context) ([]workload.Workload, error) { panic("boom") }
+
+func TestCheckPanic(t *testing.T) {
+	e, a := setup(t)
+	var logged strings.Builder
+	a.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	a.Env = &check.Env{Workloads: panicky{}}
+	e.jobs = []agentauth.Job{
+		{ID: "1", Monitor: 1, Type: "docker-swarm", Settings: json.RawMessage(`{"service":"api"}`), TimeoutMS: 1000},
+		{ID: "2", Monitor: 2, Type: "telepathy"},
+	}
+	// The check that panics fails, and the agent goes on to the next.
+	if err := runUntil(t, a, func() bool { return len(e.got()) == 2 }); err != nil {
+		t.Fatal(err)
+	}
+	got := e.got()
+	sort.Slice(got, func(i, j int) bool { return got[i].ID < got[j].ID })
+	if got[0].OK || got[0].Message != "The agent's check panicked: boom" || got[0].LatencyUS != -1 {
+		t.Errorf("result %+v", got[0])
+	}
+	if !strings.Contains(logged.String(), "level=ERROR") || !strings.Contains(logged.String(), "a check panicked") {
+		t.Errorf("logged %q", logged.String())
 	}
 }

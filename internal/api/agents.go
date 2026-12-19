@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -114,7 +115,17 @@ func (s *Server) agentJobs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, agentauth.Jobs{Jobs: s.Agents.Jobs(r.Context(), a.ID, s.jobsWait)})
+	// The wait ends early when the server stops.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go func() {
+		select {
+		case <-s.stopping:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	writeJSON(w, http.StatusOK, agentauth.Jobs{Jobs: s.Agents.Jobs(ctx, a.ID, s.jobsWait)})
 }
 
 // agentResults takes the results of an agent's checks.

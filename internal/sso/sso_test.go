@@ -24,10 +24,13 @@ func settings(p *ssotest.Provider) Settings {
 	return Settings{Enabled: true, Issuer: p.URL, ClientID: ssotest.ClientID, AutoProvision: true}
 }
 
+// browser is the token of the browser that signs in.
+const browser = "the browser's token"
+
 // signIn runs a sign-in through the fake provider.
 func signIn(t *testing.T, c *Client, s Settings, secret, next string) (Login, error) {
 	t.Helper()
-	auth, err := c.Start(context.Background(), s, secret, callback, next, 0)
+	auth, err := c.Start(context.Background(), s, secret, callback, next, 0, browser)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +41,7 @@ func signIn(t *testing.T, c *Client, s Settings, secret, next string) (Login, er
 	if !strings.HasPrefix(back.String(), callback+"?") {
 		t.Fatalf("sent back to %s", back)
 	}
-	return c.Finish(context.Background(), s, secret, callback, back.Query())
+	return c.Finish(context.Background(), s, secret, callback, back.Query(), browser)
 }
 
 func refusal(t *testing.T, err error) string {
@@ -104,12 +107,12 @@ func TestSignIn(t *testing.T) {
 		t.Errorf("scope %q", p.Scope())
 	}
 	// A state works once.
-	auth, _ := c.Start(context.Background(), settings(p), ssotest.ClientSecret, callback, "/", 7)
+	auth, _ := c.Start(context.Background(), settings(p), ssotest.ClientSecret, callback, "/", 7, browser)
 	back, _ := ssotest.Approve(auth)
-	if l, err := c.Finish(context.Background(), settings(p), ssotest.ClientSecret, callback, back.Query()); err != nil || l.LinkUser != 7 {
+	if l, err := c.Finish(context.Background(), settings(p), ssotest.ClientSecret, callback, back.Query(), browser); err != nil || l.LinkUser != 7 {
 		t.Fatalf("link: %+v %v", l, err)
 	}
-	_, err = c.Finish(context.Background(), settings(p), ssotest.ClientSecret, callback, back.Query())
+	_, err = c.Finish(context.Background(), settings(p), ssotest.ClientSecret, callback, back.Query(), browser)
 	if msg := refusal(t, err); !strings.Contains(msg, "expired or was already used") {
 		t.Errorf("reused state: %s", msg)
 	}
@@ -156,15 +159,15 @@ func TestRefusals(t *testing.T) {
 	}
 
 	// An expired sign-in.
-	auth, _ := c.Start(context.Background(), s, ssotest.ClientSecret, callback, "/", 0)
+	auth, _ := c.Start(context.Background(), s, ssotest.ClientSecret, callback, "/", 0, browser)
 	back, _ := ssotest.Approve(auth)
 	c.now = func() time.Time { return time.Now().Add(LoginTTL + time.Minute) }
-	_, err = c.Finish(context.Background(), s, ssotest.ClientSecret, callback, back.Query())
+	_, err = c.Finish(context.Background(), s, ssotest.ClientSecret, callback, back.Query(), browser)
 	if msg := refusal(t, err); !strings.Contains(msg, "expired") {
 		t.Errorf("expired: %q", msg)
 	}
 	// Starting another sign-in clears the expired one.
-	c.Start(context.Background(), s, ssotest.ClientSecret, callback, "/", 0)
+	c.Start(context.Background(), s, ssotest.ClientSecret, callback, "/", 0, browser)
 	c.now = time.Now
 	if len(c.pending) != 1 {
 		t.Errorf("%d sign-ins pending", len(c.pending))
@@ -229,16 +232,16 @@ func TestDiscovery(t *testing.T) {
 	}
 	s := settings(p)
 	s.Issuer = broken.URL
-	if _, err := c.Start(context.Background(), s, "", callback, "/", 0); err == nil {
+	if _, err := c.Start(context.Background(), s, "", callback, "/", 0, browser); err == nil {
 		t.Error("started a sign-in with a broken provider")
 	}
 	// Finish with a valid state but a provider that has gone away.
 	s.Issuer = p.URL
-	auth, _ := c.Start(context.Background(), s, ssotest.ClientSecret, callback, "/", 0)
+	auth, _ := c.Start(context.Background(), s, ssotest.ClientSecret, callback, "/", 0, browser)
 	back, _ := ssotest.Approve(auth)
 	c.Forget()
 	s.Issuer = broken.URL
-	if _, err := c.Finish(context.Background(), s, ssotest.ClientSecret, callback, back.Query()); err == nil {
+	if _, err := c.Finish(context.Background(), s, ssotest.ClientSecret, callback, back.Query(), browser); err == nil {
 		t.Error("finished with a broken provider")
 	}
 	// Discovery that is not JSON for the metadata.
@@ -250,5 +253,32 @@ func TestDiscovery(t *testing.T) {
 	})
 	if _, err := c.Test(context.Background(), odd.URL); err == nil {
 		t.Error("accepted a broken discovery document")
+	}
+}
+
+// A sign-in finishes only in the browser that started it: a callback link
+// passed to someone else signs nobody in, and is used up.
+func TestOtherBrowser(t *testing.T) {
+	p := ssotest.New()
+	defer p.Close()
+	c := New(quiet())
+	s := settings(p)
+	for _, other := range []string{"", "another browser's token"} {
+		auth, err := c.Start(context.Background(), s, ssotest.ClientSecret, callback, "/", 0, browser)
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := ssotest.Approve(auth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Finish(context.Background(), s, ssotest.ClientSecret, callback, back.Query(), other)
+		if msg := refusal(t, err); !strings.Contains(msg, "another browser") {
+			t.Errorf("finished with the token %q: %q", other, msg)
+		}
+		_, err = c.Finish(context.Background(), s, ssotest.ClientSecret, callback, back.Query(), browser)
+		if msg := refusal(t, err); !strings.Contains(msg, "already used") {
+			t.Errorf("the state after a refusal: %q", msg)
+		}
 	}
 }

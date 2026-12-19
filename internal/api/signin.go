@@ -196,8 +196,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.limiter.reset(keys...)
 	if u.TwoFactor {
+		// The failures are forgotten only once the code is right too:
+		// otherwise the password alone would allow any number of codes.
 		token := s.codes.add(&pendingCode{user: u, expires: now.Add(codeTTL)}, now)
 		http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: Secure is set from s.secure(r)
 			Name: codeCookie, Value: token, Path: codePath, HttpOnly: true, Secure: s.secure(r),
@@ -206,6 +207,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, codeNeeded{true})
 		return
 	}
+	s.limiter.reset(keys...)
 	sess, err := s.startSession(w, r, u)
 	if err != nil {
 		s.fail(w, r, err)

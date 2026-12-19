@@ -118,7 +118,7 @@ func (c *storageChecker) Check(ctx context.Context) Result {
 	defer w.conn.Close()
 	start := time.Now()
 	d := &StorageDevice{}
-	if err := d.read(w); err != nil {
+	if err := d.read(w, c.s.Volumes); err != nil {
 		return failErr(err)
 	}
 	if c.s.UPS {
@@ -334,6 +334,21 @@ type StorageVolume struct {
 	Percent float64 `json:"percent"`
 	// InodePercent is how many inodes are used; -1: not known.
 	InodePercent int `json:"inode_percent"`
+	// device is what is mounted there, as dskTable says; "": not known.
+	device string
+}
+
+// sameFilesystem reports whether two mount points are one filesystem
+// mounted twice: the same space of the same device or, when a device is
+// not known, one of them inside the other.
+func sameFilesystem(a, b StorageVolume) bool {
+	if a.Total != b.Total || a.Free != b.Free {
+		return false
+	}
+	if a.device != "" && b.device != "" {
+		return a.device == b.device
+	}
+	return strings.HasPrefix(a.Name, strings.TrimSuffix(b.Name, "/")+"/") || strings.HasPrefix(b.Name, strings.TrimSuffix(a.Name, "/")+"/")
 }
 
 func (v StorageVolume) String() string {
@@ -344,14 +359,14 @@ func (v StorageVolume) String() string {
 // then the hrStorageTable's disks that dskTable does not have.
 func volumes(w *walker) ([]StorageVolume, error) {
 	var out []StorageVolume
-	dsk, err := w.table(oidDskEntry, 2, 10, 11, 12, 13, 14, 15, 16)
+	dsk, err := w.table(oidDskEntry, 2, 3, 10, 11, 12, 13, 14, 15, 16)
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range dsk {
 		kb := func(low, high int) int64 { return (num(r.v[high])<<32 | num(r.v[low])) * 1024 }
 		total, avail, used := kb(11, 12), kb(13, 14), kb(15, 16)
-		v := StorageVolume{Name: r.v[2], Total: total, Free: avail, InodePercent: -1}
+		v := StorageVolume{Name: r.v[2], Total: total, Free: avail, InodePercent: -1, device: r.v[3]}
 		if used+avail > 0 {
 			v.Percent = float64(used) * 100 / float64(used+avail)
 		}
@@ -793,11 +808,12 @@ func DiscoverStorage(ctx context.Context, env *Env, settings []byte) (StorageDev
 		version, _ := w.get(oidSynoVersion)
 		d.Description = strings.TrimSuffix("Synology "+model+", "+version, ", ")
 	}
-	return d, d.read(w)
+	return d, d.read(w, nil)
 }
 
-// read reads what a device says about its storage.
-func (d *StorageDevice) read(w *walker) error {
+// read reads what a device says about its storage. keep are the mount
+// points a monitor names.
+func (d *StorageDevice) read(w *walker, keep []string) error {
 	vols, err := volumes(w)
 	if err != nil {
 		return err
@@ -807,12 +823,14 @@ func (d *StorageDevice) read(w *walker) error {
 			continue
 		}
 		// Bind mounts (a NAS's shares mounted for its containers) are the
-		// same filesystem again: one entry each, by its shortest path.
-		i := slices.IndexFunc(d.Volumes, func(o StorageVolume) bool { return o.Total == v.Total && o.Free == v.Free })
+		// same filesystem again: one entry each, by its shortest path,
+		// but for the mount points a monitor names, which all stay.
+		i := slices.IndexFunc(d.Volumes, func(o StorageVolume) bool { return sameFilesystem(o, v) })
 		switch {
-		case i < 0:
+		case i < 0 || slices.Contains(keep, v.Name) && slices.Contains(keep, d.Volumes[i].Name):
 			d.Volumes = append(d.Volumes, v)
-		case len(v.Name) < len(d.Volumes[i].Name):
+		case slices.Contains(keep, d.Volumes[i].Name):
+		case slices.Contains(keep, v.Name) || len(v.Name) < len(d.Volumes[i].Name):
 			d.Volumes[i] = v
 		}
 	}

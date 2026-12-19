@@ -45,6 +45,8 @@ only way in, the password fields are not shown.
 - After 5 failed sign-ins within 15 minutes, from one address or for one
   username, sign-ins are refused for a while: "Too many failed sign-ins. Try
   again in 15 minutes."
+  A wrong current password, where a change in your account asks for it,
+  counts as a failed sign-in.
 - With [two-factor sign-in](#two-factor-sign-in), a second step asks for a
   code.
 - A session lasts 7 days from the last time you used Eyrie. **Sign out**,
@@ -65,6 +67,13 @@ it).
 Admins drag monitors and groups in the list to arrange it, and add a group
 with **New group**. See [Monitors](monitors.md) for the dashboard, groups,
 each monitor's page, adding monitors and every type.
+
+Statuses arrive as they change, without reloading. When the connection to
+Eyrie is lost (Eyrie restarting, the network, a session that ended), every
+page says **Not live** at the top, since what it shows may be out of date;
+Eyrie is tried again after 1 second, then after twice as long each time, up
+to 30 seconds, and the notice goes once it answers. If you were signed out
+meanwhile, the sign-in page follows.
 
 ## Discover
 
@@ -160,7 +169,8 @@ authenticator app**:
 - A recovery code works too (`k3f9-x2pq-7hwd`; with or without dashes or
   spaces, in any case). Using one is logged with how many are left.
 - The second step lasts 5 minutes and allows 5 tries; then sign in again.
-  Wrong codes count toward the limit on failed sign-ins.
+  Wrong codes count toward the limit on failed sign-ins, until a right
+  code.
 - Single sign-on is not affected.
 
 While it is on, the card shows how many recovery codes are left, with **New

@@ -28,12 +28,16 @@ type eyrie struct {
 	t       *testing.T
 	mu      sync.Mutex
 	key     agentauth.PublicKey
+	prev    agentauth.PublicKey // the key before a rotation, still accepted
 	enrolls int
 	reports []agentauth.Report
 	rotated []string
 	refuse  bool
-	jobs    []agentauth.Job    // handed out at the next request for jobs
-	results []agentauth.Result // results sent back
+	// loseRotate: the next rotation is taken, but its answer is lost.
+	// badRotate: the next rotation is answered 400.
+	loseRotate, badRotate bool
+	jobs                  []agentauth.Job    // handed out at the next request for jobs
+	results               []agentauth.Result // results sent back
 }
 
 func (e *eyrie) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -55,8 +59,9 @@ func (e *eyrie) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err == nil && auth.Agent != 7 {
 		err = errors.New("wrong agent")
 	}
+	var signed agentauth.PublicKey
 	if err == nil {
-		_, err = auth.Verify([]agentauth.PublicKey{e.key}, r.Method, r.URL.RequestURI(), body, time.Now())
+		signed, err = auth.Verify([]agentauth.PublicKey{e.key, e.prev}, r.Method, r.URL.RequestURI(), body, time.Now())
 	}
 	if err != nil || e.refuse {
 		http.Error(w, "refused", http.StatusUnauthorized)
@@ -75,8 +80,26 @@ func (e *eyrie) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad proof", http.StatusBadRequest)
 			return
 		}
-		e.key = k
-		e.rotated = append(e.rotated, req.NewKey)
+		if e.badRotate {
+			e.badRotate = false
+			http.Error(w, "bad key", http.StatusBadRequest)
+			return
+		}
+		// As Eyrie: the current key again is fine; the previous key may
+		// rotate to no other.
+		if !k.Equal(e.key) {
+			if !signed.Equal(e.key) {
+				http.Error(w, "refused", http.StatusUnauthorized)
+				return
+			}
+			e.prev, e.key = e.key, k
+			e.rotated = append(e.rotated, req.NewKey)
+		}
+		if e.loseRotate {
+			e.loseRotate = false
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+			return
+		}
 	case agentauth.PathJobs:
 		jobs := e.jobs
 		e.jobs = nil
@@ -134,13 +157,18 @@ func (e *eyrie) count() int {
 }
 
 type lister struct {
-	mu  sync.Mutex
-	err error
+	mu   sync.Mutex
+	err  error
+	hang bool // List answers only when its context ends
 }
 
-func (l *lister) List(context.Context) ([]workload.Workload, error) {
+func (l *lister) List(ctx context.Context) ([]workload.Workload, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if l.err != nil {
 		return nil, l.err
 	}
@@ -275,6 +303,18 @@ func TestReportOnce(t *testing.T) {
 	if a.reportOnce(ctx) != 0 || e.last().Error != "cannot reach Docker" {
 		t.Errorf("list error: %+v", e.last())
 	}
+	// A platform that does not answer is reported as an error, in time.
+	l.mu.Lock()
+	l.err, l.hang = nil, true
+	l.mu.Unlock()
+	a.ListWait = 10 * time.Millisecond
+	n := e.count()
+	if a.reportOnce(ctx) != 0 || e.count() != n+1 || e.last().Error != context.DeadlineExceeded.Error() {
+		t.Errorf("hung listing: %+v", e.last())
+	}
+	l.mu.Lock()
+	l.hang = false
+	l.mu.Unlock()
 	e.setRefuse(true)
 	if a.reportOnce(ctx) != refusedWait {
 		t.Error("a refusal does not wait")
@@ -419,5 +459,70 @@ func TestOpen(t *testing.T) {
 	l, ev, err = Open(ctx, Config{Platform: PlatformProxmox, ProxmoxURL: "https://pve.example.com:8006", ProxmoxTokenID: "eyrie@pve!agent", ProxmoxSecret: "s"}, getenv)
 	if _, ok := l.(*workload.Proxmox); !ok || ev != nil || err != nil {
 		t.Errorf("proxmox: %T %v", l, err)
+	}
+}
+
+// nextKey reads key.next; ok is false when there is none.
+func nextKey(t *testing.T, dir string) (agentauth.Key, bool) {
+	t.Helper()
+	// The test's own temporary folder.
+	// nosemgrep
+	b, err := os.ReadFile(filepath.Join(dir, nextKeyFile))
+	if err != nil {
+		return agentauth.Key{}, false
+	}
+	k, err := agentauth.ParseKey(string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k, true
+}
+
+func TestRotateAgain(t *testing.T) {
+	e, a := setup(t)
+	if err := runUntil(t, a, func() bool { return e.count() >= 1 }); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// Eyrie takes the new key, but its answer is lost: the next try sends
+	// the same key, signed with the old one, instead of another.
+	e.mu.Lock()
+	e.loseRotate = true
+	e.mu.Unlock()
+	if err := a.rotate(ctx); err == nil || errors.Is(err, errRefused) {
+		t.Fatalf("a lost answer: %v", err)
+	}
+	sent, ok := nextKey(t, a.Cfg.Dir)
+	if _, key, keys := e.seen(); !ok || len(keys) != 1 || !key.Equal(sent.Public()) {
+		t.Fatalf("key.next is not the key Eyrie took: %v", keys)
+	}
+	if err := a.rotate(ctx); err != nil {
+		t.Fatalf("the second try: %v", err)
+	}
+	if _, key, keys := e.seen(); len(keys) != 1 || !key.Equal(a.key.Public()) || !a.key.Public().Equal(sent.Public()) {
+		t.Errorf("the agent's key is not the one Eyrie has: %v", keys)
+	}
+	if _, ok := nextKey(t, a.Cfg.Dir); ok {
+		t.Error("key.next left")
+	}
+	if err := a.do(ctx, agentauth.PathReport, agentauth.Report{}); err != nil {
+		t.Errorf("a report with the new key: %v", err)
+	}
+
+	// A key Eyrie says is wrong is dropped, so the next try makes another.
+	e.mu.Lock()
+	e.badRotate = true
+	e.mu.Unlock()
+	if err := a.rotate(ctx); !errors.Is(err, errInvalid) {
+		t.Fatalf("a wrong key: %v", err)
+	}
+	if _, ok := nextKey(t, a.Cfg.Dir); ok {
+		t.Error("a wrong key.next left")
+	}
+	if err := a.rotate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, key, keys := e.seen(); len(keys) != 2 || !key.Equal(a.key.Public()) {
+		t.Errorf("after a wrong key: %v", keys)
 	}
 }

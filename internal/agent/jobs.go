@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -122,8 +124,15 @@ func (a *Agent) post(ctx context.Context, r agentauth.Result) {
 	}
 }
 
-// check runs a job's check, with its timeout.
-func (a *Agent) check(ctx context.Context, job agentauth.Job) check.Result {
+// check runs a job's check, with its timeout. A check that panics fails,
+// so that one bad check does not end the agent.
+func (a *Agent) check(ctx context.Context, job agentauth.Job) (res check.Result) {
+	defer func() {
+		if p := recover(); p != nil {
+			a.Log.Error("a check panicked", "monitor", job.Monitor, "type", job.Type, "panic", p, "stack", string(debug.Stack()))
+			res = check.Result{Message: fmt.Sprintf("The agent's check panicked: %v", p), Latency: -1}
+		}
+	}()
 	_, c, err := check.Parse(a.Env, job.Type, job.Settings)
 	if err != nil {
 		return check.Result{Message: "The agent cannot check this monitor: " + err.Error(), Latency: -1}

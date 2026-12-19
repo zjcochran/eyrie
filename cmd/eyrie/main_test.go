@@ -307,3 +307,97 @@ func (s *syncBuffer) String() string {
 	defer s.mu.Unlock()
 	return s.b.String()
 }
+
+// started runs serve in a temp dir and returns its address, what stops it,
+// its result and its log.
+func started(t *testing.T) (addr string, stop context.CancelFunc, done chan error, log *syncBuffer) {
+	t.Helper()
+	vars := env(map[string]string{"EYRIE_LISTEN": "127.0.0.1:0", "EYRIE_DATA_DIR": filepath.Join(t.TempDir(), "data")})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	addrs := make(chan string, 1)
+	done = make(chan error, 1)
+	log = &syncBuffer{}
+	go func() { done <- serve(ctx, vars, log, func(a string) { addrs <- a }) }()
+	select {
+	case addr = <-addrs:
+	case err := <-done:
+		t.Fatalf("serve stopped: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not start")
+	}
+	return addr, cancel, done, log
+}
+
+// An open event stream does not hold a shutdown up: it is ended, and serve
+// stops cleanly, well within the wait.
+func TestShutdownEndsStreams(t *testing.T) {
+	addr, stop, done, log := started(t)
+	resp, err := http.Post("http://"+addr+"/api/v1/setup", "application/json",
+		strings.NewReader(`{"username":"alice","password":"correct horse battery"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || len(resp.Cookies()) == 0 {
+		t.Fatalf("setup: %d", resp.StatusCode)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/api/v1/events", nil)
+	req.AddCookie(resp.Cookies()[0])
+	stream, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	first := make([]byte, len(": connected"))
+	if _, err := io.ReadFull(stream.Body, first); err != nil || stream.StatusCode != http.StatusOK {
+		t.Fatalf("event stream: %d %q %v", stream.StatusCode, first, err)
+	}
+	begin := time.Now()
+	stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("shutdown with an open stream: %v", err)
+		}
+	case <-time.After(shutdownWait + 5*time.Second):
+		t.Fatal("serve did not stop")
+	}
+	if took := time.Since(begin); took > shutdownWait/2 {
+		t.Errorf("the shutdown waited %v for the stream", took)
+	}
+	if !strings.Contains(log.String(), "eyrie stopped") || strings.Contains(log.String(), "closing their connections") {
+		t.Errorf("log: %s", log.String())
+	}
+}
+
+// A request that does not finish within the wait is cut off, and serve
+// still stops without an error.
+func TestShutdownCutsOff(t *testing.T) {
+	old := shutdownWait
+	shutdownWait = 100 * time.Millisecond
+	defer func() { shutdownWait = old }()
+	addr, stop, done, log := started(t)
+	// A sign-in whose body never arrives.
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "POST /api/v1/login HTTP/1.1\r\nHost: "+addr+"\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // the request is being read
+	stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("shutdown with a request that hangs: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not stop")
+	}
+	if !strings.Contains(log.String(), "closing their connections") || !strings.Contains(log.String(), "eyrie stopped") {
+		t.Errorf("log: %s", log.String())
+	}
+}

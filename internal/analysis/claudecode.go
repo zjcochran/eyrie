@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,9 @@ type ClaudeCode struct {
 	Log     *slog.Logger
 	// Platform is the release's platform, such as linux-x64; "" detects it.
 	Platform string
+	// Timeout is the longest one install may take, download included; 0
+	// is InstallTimeout.
+	Timeout time.Duration
 
 	mu      sync.Mutex
 	status  ClaudeCodeStatus
@@ -104,6 +108,10 @@ func (c *ClaudeCode) Run(ctx context.Context) {
 	}
 }
 
+// InstallTimeout is the longest an install may take: a download that
+// stalls is given up, and tried again an hour later.
+const InstallTimeout = 30 * time.Minute
+
 var releaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
 
 // Install makes sure the stable release is in Dir/<version>/claude,
@@ -111,7 +119,16 @@ var releaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)
 func (c *ClaudeCode) Install(ctx context.Context) error {
 	c.running.Lock()
 	defer c.running.Unlock()
+	timeout := c.Timeout
+	if timeout == 0 {
+		timeout = InstallTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	v, path, err := c.install(ctx)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("the Claude Code download did not finish within %s: %w", timeout, err)
+	}
 	if err != nil {
 		c.mu.Lock()
 		failed := c.path == "" // a working older version stays ready
@@ -332,8 +349,9 @@ func firstOf(result string, err error) string {
 	return err.Error()
 }
 
-// Runner runs a command in dir, with env added to Eyrie's environment and
-// stdin, and returns its standard output.
+// Runner runs a command in dir, with env added to the part of Eyrie's
+// environment Claude Code gets (see claudeEnv) and stdin, and returns its
+// standard output.
 type Runner func(ctx context.Context, dir string, env []string, stdin []byte, name string, args ...string) ([]byte, error)
 
 // runCommand runs name with os/exec.
@@ -344,7 +362,7 @@ func runCommand(ctx context.Context, dir string, env []string, stdin []byte, nam
 	// nosemgrep
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: Eyrie's own download, not a user's command
 	cmd.Dir, cmd.Stdin, cmd.WaitDelay = dir, bytes.NewReader(stdin), 5*time.Second
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(claudeEnv(os.Environ()), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -352,4 +370,27 @@ func runCommand(ctx context.Context, dir string, env []string, stdin []byte, nam
 		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(Shorten(stderr.String(), 300)))
 	}
 	return stdout.Bytes(), err
+}
+
+// passedOn are the environment variables Claude Code is given: its
+// sign-in, where it lives and finds programs and temporary files, the
+// locale, and how it reaches Anthropic (proxies, certificate authorities).
+var passedOn = []string{
+	"CLAUDE_CODE_OAUTH_TOKEN",
+	"HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TZ",
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+	"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+}
+
+// claudeEnv is the part of environ, Eyrie's environment, that Claude Code
+// gets. The rest stays with Eyrie: its secret key, its database's address
+// and password, and whatever else it was started with.
+func claudeEnv(environ []string) []string {
+	var out []string
+	for _, kv := range environ {
+		if name, _, ok := strings.Cut(kv, "="); ok && slices.Contains(passedOn, name) {
+			out = append(out, kv)
+		}
+	}
+	return out
 }

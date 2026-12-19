@@ -4,6 +4,7 @@
   import { onMount } from 'svelte';
   import { type Agent, type History, type StatusChange, type StatusPage, type Window, message } from '../lib/api.ts';
   import { arcs, band, bars, dayOf, greeting, lastDays, needs, pageMonitors } from '../lib/bento.ts';
+  import { clock, runClock } from '../lib/clock.svelte.ts';
   import { ago, daysUntil, millis, percent } from '../lib/format.ts';
   import { live, onBeat } from '../lib/live.svelte.ts';
   import { link } from '../lib/nav.svelte.ts';
@@ -41,9 +42,12 @@
     const stop = onBeat((b) => {
       if (b.important) changes = [{ ...b, id: 0 }, ...changes].slice(0, 20);
     });
+    // The date, the greeting and the days follow the clock.
+    const stopClock = runClock();
     return () => {
       clearInterval(timer);
       stop();
+      stopClock();
     };
   });
 
@@ -51,7 +55,10 @@
   const active = $derived(live.monitors.filter((m) => m.active));
   const down = $derived(active.filter((m) => m.status.status === 'down'));
   const first = $derived(down[0]);
-  const now = new Date();
+  const today = $derived(new Date(clock.now).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }));
+  const hour = $derived(new Date(clock.now).getHours());
+  // Midnight of the UTC day, so the heatmap's days change only with the day.
+  const utcDay = $derived(clock.now - (clock.now % 86_400_000));
   const name = $derived(app.session?.user?.username ?? '');
 
   // The ring: up, down, then the rest (pending, maintenance, unknown and paused).
@@ -60,7 +67,7 @@
   const ring = $derived(arcs([o.counts.up, o.counts.down, other], circumference));
   const hourBars = $derived(bars(history.hours));
 
-  const days = $derived(lastDays(range));
+  const days = $derived(lastDays(range, utcDay));
   const dayLabel = (start: number) => new Date(start).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const heat = $derived(
     active.map((m) => {
@@ -84,7 +91,7 @@
   );
   const online = $derived(agents.filter((a) => a.status === 'online').length);
   const monitorName = (id: number) => live.monitors.find((m) => m.id === id)?.name ?? `Monitor ${id}`;
-  const lastDay = $derived(Date.now() - 86_400_000);
+  const lastDay = $derived(clock.now - 86_400_000);
   const changesToday = $derived(changes.filter((c) => Date.parse(c.at) > lastDay).length);
 
   async function checkNow(id: number) {
@@ -98,8 +105,8 @@
 
 <div class="top">
   <div>
-    <div class="muted date">{now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</div>
-    <h1>{greeting(now.getHours())}, {name}. <span class:alert={down.length > 0}>{needs(down.length)}</span></h1>
+    <div class="muted date">{today}</div>
+    <h1>{greeting(hour)}, {name}. <span class:alert={down.length > 0}>{needs(down.length)}</span></h1>
   </div>
   {#if admin}<a class="button primary big" href="/monitors/new" onclick={link}>+ Add a monitor</a>{/if}
 </div>

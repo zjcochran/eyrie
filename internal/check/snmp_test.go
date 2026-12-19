@@ -21,6 +21,9 @@ type fakeAgent struct {
 	engineID                                       []byte
 	staleOnce                                      bool // report notInTimeWindow once
 	badSignature                                   bool // sign answers with the wrong key
+	plain                                          bool // answer without signing or encrypting
+	otherReqID                                     bool // answer another request
+	echo                                           bool // answer with a request, not a response
 	report                                         string
 	keys                                           sync.Map // hash, password and engine → localized key
 }
@@ -131,7 +134,18 @@ func (a *fakeAgent) v3(b []byte, m v3msg) []byte {
 	if m.usm.boots != 5 && m.usm.boots != 6 {
 		return nil
 	}
-	scoped := tlv(berSequence, berString(a.engineID), berString(nil), a.answer(req.reqID, req.tag, req.oid))
+	reqID := req.reqID
+	if a.otherReqID {
+		reqID++
+	}
+	answer := a.answer(reqID, req.tag, req.oid)
+	if a.echo {
+		answer[0] = pduGet
+	}
+	scoped := tlv(berSequence, berString(a.engineID), berString(nil), answer)
+	if a.plain {
+		sec = v3security{}
+	}
 	flags := byte(0)
 	if sec.authKey != nil {
 		flags |= 0x01

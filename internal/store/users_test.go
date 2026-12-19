@@ -327,3 +327,55 @@ func TestClosedStore(t *testing.T) {
 		}
 	}
 }
+
+// fillHashSlots takes every hashing slot until the test ends.
+func fillHashSlots(t *testing.T) {
+	t.Helper()
+	for range maxHashes {
+		done, err := hashSlot(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(done)
+	}
+}
+
+// At most maxHashes argon2id hashes run at once: the next one waits for a
+// slot, and gives up when its request ends.
+func TestHashSlots(t *testing.T) {
+	s := openSQLite(t)
+	ctx := context.Background()
+	alice, err := s.CreateFirstAdmin(ctx, "alice", pw, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carol, err := s.CreateSSOUser(ctx, "carol", RoleViewer, "https://id.example.com", "sub-1", "", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fillHashSlots(t)
+	waiting := func() context.Context {
+		c, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		t.Cleanup(cancel)
+		return c
+	}
+	// A known user, an unknown one and one without a password all hash, so
+	// all three wait: none answers faster than the others.
+	for _, name := range []string{"alice", "nobody", "carol"} {
+		if _, err := s.Authenticate(waiting(), name, pw, t0); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("sign-in of %s with every slot taken: %v", name, err)
+		}
+	}
+	if _, err := s.VerifyPassword(waiting(), alice.ID, pw); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("verify with every slot taken: %v", err)
+	}
+	if ok, err := s.VerifyPassword(waiting(), carol.ID, pw); ok || err != nil {
+		t.Errorf("verify of an account without a password: %v %v", ok, err)
+	}
+	if err := s.SetPassword(waiting(), alice.ID, pw+"2"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("set password with every slot taken: %v", err)
+	}
+	if _, err := s.CreateUser(waiting(), "bob", pw, RoleViewer, t0); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("create user with every slot taken: %v", err)
+	}
+}

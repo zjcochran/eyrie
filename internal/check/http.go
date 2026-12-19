@@ -146,11 +146,14 @@ func (c *httpChecker) Check(ctx context.Context) Result {
 	for k, v := range h.Headers {
 		req.Header.Set(k, v)
 	}
+	hostHeader(req)
 	client := &http.Client{
 		Transport: c.env.Transport(h.IgnoreTLS),
+		// The redirect past the last one followed is the answer: its
+		// status is accepted or not, like any other.
 		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
 			if len(via) > *h.MaxRedirects {
-				return fmt.Errorf("more than %d redirects", *h.MaxRedirects)
+				return http.ErrUseLastResponse
 			}
 			return nil
 		},
@@ -184,6 +187,15 @@ func (c *httpChecker) Check(ctx context.Context) Result {
 	r.OK, r.Message, found = c.inspect(data)
 	r.Details = append(found, r.Details...)
 	return r
+}
+
+// hostHeader makes a Host header among a request's headers the host the
+// request names: Go sends Request.Host, never the header.
+func hostHeader(req *http.Request) {
+	if host := req.Header.Get("Host"); host != "" {
+		req.Host = host
+		req.Header.Del("Host")
+	}
 }
 
 // responseDetails are what an HTTP response says about the server: its

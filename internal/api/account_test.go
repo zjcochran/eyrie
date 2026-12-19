@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zjcochran/eyrie/internal/store"
 	"github.com/zjcochran/eyrie/internal/totp"
@@ -220,3 +221,34 @@ func TestReadPicture(t *testing.T) {
 type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, http.ErrBodyNotAllowed }
+
+// Wrong current passwords count toward the sign-in rate limit: a stolen
+// session does not allow any number of guesses.
+func TestConfirmPasswordLimit(t *testing.T) {
+	e := newEnv(t)
+	admin := e.setup()
+	wrong := map[string]string{"current": "wrong horse battery", "new": "another horse battery"}
+	for range 5 {
+		if code, _ := admin.errorOf("PUT", "/api/v1/account/password", wrong); code != http.StatusUnprocessableEntity {
+			t.Fatalf("wrong current password: %d", code)
+		}
+	}
+	right := map[string]string{"current": pw, "new": "another horse battery"}
+	if code, msg := admin.errorOf("PUT", "/api/v1/account/password", right); code != http.StatusTooManyRequests ||
+		!strings.Contains(msg, "15 minutes") {
+		t.Errorf("after 5 wrong passwords: %d %q", code, msg)
+	}
+	if code, _ := admin.errorOf("POST", "/api/v1/account/two-factor/disable", passwordBody{pw}); code != http.StatusTooManyRequests {
+		t.Errorf("another confirmation while limited: %d", code)
+	}
+	if code, _ := e.client().errorOf("POST", "/api/v1/login", credentials{"alice", pw}); code != http.StatusTooManyRequests {
+		t.Errorf("sign-in while limited: %d", code)
+	}
+	if !strings.Contains(e.log.String(), "wrong current password") {
+		t.Error("wrong passwords not logged")
+	}
+	e.advance(16 * time.Minute)
+	if code := admin.call("PUT", "/api/v1/account/password", right, nil); code != http.StatusOK {
+		t.Errorf("after the window: %d", code)
+	}
+}

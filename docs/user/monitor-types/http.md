@@ -40,10 +40,10 @@ The monitor's page opens and the first check runs at once.
 | --- | --- | --- |
 | URL | | `http://` or `https://` |
 | Method | GET | GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS |
-| Headers | | One per line, `Name: value` |
+| Headers | | One per line, `Name: value`. A `Host` header sets the host the request names, such as a site behind a proxy asked for by its address. |
 | Body | | Sent as is |
 | Accepted status codes | `200-299` | Codes or ranges, separated by commas, such as `200-299, 301` |
-| Maximum redirects | 10 | From 0 to 20. Redirects beyond it fail the check ("more than N redirects"). |
+| Maximum redirects | 10 | From 0 to 20. A redirect beyond it is not followed: its status (such as `301`) is the answer, compared with **accepted status codes**. With 0, no redirect is followed. |
 | Ignore TLS certificate errors | off | Accept expired, self-signed or wrongly named certificates |
 | Warn before the certificate expires | off | Notify at the days set in Settings → Notifications; see [Certificate warnings](../notifications.md#certificate-warnings) |
 
@@ -76,4 +76,4 @@ With every page's outages of the last 30 days, its uptime by day and its status 
 | A message with `connection refused` | Nothing listens at that host and port. Check the port in the URL and that the service runs. |
 | A message with `no such host` | The host name does not resolve where the check runs. Check the spelling, or the DNS of Eyrie's host or agent. |
 | A message with `certificate` or `x509` | The certificate is expired, self-signed or for another name. Fix the certificate, or tick **Ignore TLS certificate errors** for a server you trust. |
-| `more than 10 redirects` | The URL redirects in a loop, or more often than **Maximum redirects**. Use the final URL. |
+| `Status 301 Moved Permanently`, `Status 302 Found` (or another `3xx`) | The URL redirects in a loop, or more often than **Maximum redirects**: the last redirect was the answer. Use the final URL, raise **Maximum redirects**, or add the code to **accepted status codes** if the redirect is what you check. |

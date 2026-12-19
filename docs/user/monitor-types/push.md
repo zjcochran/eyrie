@@ -73,7 +73,7 @@ your message.
 ![A Push monitor's page](../../images/monitor-types/push-page-dark.png)
 
 - **At the top**: when the next push is due (or how late it is), the uptime and the last push, with its message.
-- **Push URL**: to copy.
+- **Push URL**: to copy. Browsers copy only on a page opened over HTTPS (or on `localhost`): otherwise **Copy** selects the URL and says to copy it by hand.
 - **Chart**: the response time each push reports in `ping`, when it does.
 
 With every page's outages of the last 30 days, its uptime by day and its status changes ([A monitor's page](../monitors.md#a-monitors-page)).

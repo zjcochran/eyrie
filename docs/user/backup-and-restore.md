@@ -113,6 +113,12 @@ A restore is refused, and nothing changes, when:
 | "The backup has no enabled admin account." | Nobody could manage Eyrie afterwards. |
 | "The file is larger than 128 MB." | Make a backup with less history. |
 
+Eyrie does not make a backup it could not restore: when the file would pass
+128 MB, or its data 1 GiB before compression, the download fails, and a
+scheduled backup is recorded as failed with no file written, with "The
+backup would be larger than Eyrie restores (a file of 128 MB, 1 GiB of
+data): choose less history".
+
 ### Restoring at setup
 
 On a fresh Eyrie, the setup page offers **Or restore a backup** below the

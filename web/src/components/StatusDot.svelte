@@ -4,7 +4,14 @@
 
   import { statusWords } from '../lib/access.ts';
 
-  let { status, active = true, label = false }: { status: Status; active?: boolean; label?: boolean } = $props();
+  // marked always shows the symbol: where no colour vision can be chosen (a
+  // public status page), the status is not told by colour alone.
+  let {
+    status,
+    active = true,
+    label = false,
+    marked = false,
+  }: { status: Status; active?: boolean; label?: boolean; marked?: boolean } = $props();
   const text = $derived(active ? status : 'paused');
   const words = $derived(statusWords[text]);
 </script>
@@ -13,7 +20,7 @@
      accessibility mode (access.css). -->
 {#if label}<span class="dot {text}" title={text} aria-hidden="true"><span class="symbol">{words.symbol}</span></span><span class="label"
     >{text}</span
-  >{:else}<span class="dot {text}" title={text} role="img" aria-label={words.word}><span class="symbol" aria-hidden="true">{words.symbol}</span></span
+  >{:else}<span class="dot {text}" class:marked title={text} role="img" aria-label={words.word}><span class="symbol" aria-hidden="true">{words.symbol}</span></span
   >{/if}
 
 <style>
@@ -45,6 +52,7 @@
   .symbol {
     display: none;
   }
+  .dot.marked,
   :global(:root[data-vision]) .dot,
   :global(:root[data-accessible]) .dot {
     display: inline-grid;
@@ -52,6 +60,7 @@
     width: 1.05rem;
     height: 1.05rem;
   }
+  .marked .symbol,
   :global(:root[data-vision]) .symbol,
   :global(:root[data-accessible]) .symbol {
     display: block;

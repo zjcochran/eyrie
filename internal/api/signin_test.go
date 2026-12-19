@@ -359,3 +359,36 @@ func TestProxies(t *testing.T) {
 		t.Errorf("base URL: %s", got)
 	}
 }
+
+// The right password alone does not forget wrong codes: otherwise it would
+// allow any number of them, four at a time.
+func TestTwoFactorCodeLimit(t *testing.T) {
+	e := newEnv(t)
+	secret, _ := enableTwoFactor(t, e, e.setup())
+	e.advance(time.Minute) // the setup code's step is used
+	c := e.client()
+	c.passwordStep()
+	for range 4 {
+		c.code("000000")
+	}
+	c = e.client()
+	c.passwordStep() // four failures: not limited yet, and not forgotten
+	if status, _ := c.code("000000"); status != http.StatusUnauthorized {
+		t.Errorf("fifth wrong code: %d", status)
+	}
+	if status, _ := e.client().errorOf("POST", "/api/v1/login", credentials{"alice", pw}); status != http.StatusTooManyRequests {
+		t.Errorf("the password after five wrong codes: %d", status)
+	}
+	// A right code forgets them.
+	e.advance(16 * time.Minute)
+	c = e.client()
+	c.passwordStep()
+	c.code("000000")
+	code, _ := totp.Code(secret, totp.Step(e.clock()))
+	if status, _ := c.code(code); status != http.StatusOK {
+		t.Fatalf("right code: %d", status)
+	}
+	if e.s.limiter.blocked(e.clock(), "user:alice") || len(e.s.limiter.fails) != 0 {
+		t.Errorf("failures kept after a right code: %v", e.s.limiter.fails)
+	}
+}

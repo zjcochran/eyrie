@@ -107,8 +107,46 @@ func CheckPassword(encoded, pw string) bool {
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
-// dummyHash keeps a failed sign-in for an unknown user as slow as a real one.
+// dummyHash keeps a failed sign-in for an unknown user, or for an account
+// without a password, as slow as a real one.
 var dummyHash, _ = HashPassword("not-a-real-password-at-all")
+
+// maxHashes is how many argon2id hashes run at once. Each takes 64 MiB, so
+// sign-ins sent together cannot use up the host's memory: the rest wait.
+const maxHashes = 4
+
+var hashSlots = make(chan struct{}, maxHashes)
+
+// hashSlot waits for one of the maxHashes slots, or for ctx to end. The
+// caller calls the function it returns when its hash is done.
+func hashSlot(ctx context.Context) (func(), error) {
+	select {
+	case hashSlots <- struct{}{}:
+		return func() { <-hashSlots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// hashPassword is HashPassword in a slot.
+func hashPassword(ctx context.Context, pw string) (string, error) {
+	done, err := hashSlot(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	return HashPassword(pw)
+}
+
+// checkPassword is CheckPassword in a slot.
+func checkPassword(ctx context.Context, encoded, pw string) (bool, error) {
+	done, err := hashSlot(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	return CheckPassword(encoded, pw), nil
+}
 
 // CleanUsername trims a username and checks it: 1 to MaxUsernameLength
 // characters, no control characters.
@@ -170,7 +208,7 @@ func (s *Store) CreateUser(ctx context.Context, username, password, role string,
 	if err := checkRole(role); err != nil {
 		return User{}, err
 	}
-	hash, err := HashPassword(password)
+	hash, err := hashPassword(ctx, password)
 	if err != nil {
 		return User{}, err
 	}
@@ -195,7 +233,7 @@ func (s *Store) CreateFirstAdmin(ctx context.Context, username, password string,
 	if err != nil {
 		return User{}, err
 	}
-	hash, err := HashPassword(password)
+	hash, err := hashPassword(ctx, password)
 	if err != nil {
 		return User{}, err
 	}
@@ -228,13 +266,22 @@ func (s *Store) Authenticate(ctx context.Context, username, password string, now
 	err := s.db.QueryRowContext(ctx, s.q(`SELECT id, password_hash, disabled, totp_secret <> '' FROM users WHERE username_key = ?`),
 		usernameKey(username)).Scan(&id, &hash, &disabled, &twoFactor)
 	if errors.Is(err, sql.ErrNoRows) {
-		CheckPassword(dummyHash, password)
-		return User{}, ErrBadLogin
+		err, hash = nil, sql.NullString{}
 	}
 	if err != nil {
 		return User{}, err
 	}
-	if !hash.Valid || !CheckPassword(hash.String, password) || disabled {
+	// An unknown user and an account without a password are checked
+	// against the dummy hash, so they take as long as a wrong password.
+	encoded := dummyHash
+	if hash.Valid {
+		encoded = hash.String
+	}
+	ok, err := checkPassword(ctx, encoded, password)
+	if err != nil {
+		return User{}, err
+	}
+	if !ok || !hash.Valid || disabled {
 		return User{}, ErrBadLogin
 	}
 	if !twoFactor {
@@ -310,7 +357,7 @@ func (s *Store) Users(ctx context.Context) ([]User, error) {
 
 // SetPassword replaces a user's password and ends their sessions.
 func (s *Store) SetPassword(ctx context.Context, id int64, password string) error {
-	hash, err := HashPassword(password)
+	hash, err := hashPassword(ctx, password)
 	if err != nil {
 		return err
 	}
@@ -342,7 +389,10 @@ func (s *Store) VerifyPassword(ctx context.Context, id int64, password string) (
 	if err != nil {
 		return false, err
 	}
-	return hash.Valid && CheckPassword(hash.String, password), nil
+	if !hash.Valid {
+		return false, nil
+	}
+	return checkPassword(ctx, hash.String, password)
 }
 
 // otherAdmins counts the enabled admins other than id.

@@ -11,6 +11,29 @@ export const incidentLabels: Record<IncidentStatus, string> = {
   resolved: 'Resolved',
 };
 
+/** The update being written for an incident. */
+export interface IncidentDraft {
+  status: IncidentStatus;
+  message: string;
+}
+
+/**
+ * The drafts for a list of incidents: one with a message typed stays as it
+ * is while its incident is still there; any other starts from its incident's
+ * status, with no message.
+ */
+export function keepDrafts(
+  incidents: { id: number; status: IncidentStatus }[],
+  drafts: Record<number, IncidentDraft | undefined>,
+): Record<number, IncidentDraft> {
+  return Object.fromEntries(
+    incidents.map((i): [number, IncidentDraft] => {
+      const d = drafts[i.id];
+      return [i.id, d && d.message !== '' ? { status: d.status, message: d.message } : { status: i.status, message: '' }];
+    }),
+  );
+}
+
 /** The badge URLs of a monitor, for README files and dashboards. */
 export function badgeURLs(origin: string, id: number): { label: string; url: string }[] {
   const base = `${origin}/api/badge/${id}`;

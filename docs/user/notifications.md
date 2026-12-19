@@ -96,7 +96,10 @@ before expiry (default `21, 14, 7`; up to 10 values from 1 to 365). At each
 check, Eyrie looks at how many whole days the server's certificate has left
 and sends one warning when it reaches a day in the list, so with the default
 a certificate is warned about three times. A renewed certificate (another
-expiry date) starts again. The warnings sent are remembered across
+expiry date) starts again. A host that answers with several certificates
+(servers behind one name, each with its own) is warned about each of them
+once per day in the list, not every time a check meets another one. The
+warnings sent for the certificate last seen are remembered across
 restarts.
 
 ## Message formats
@@ -154,8 +157,11 @@ ok = hmac.compare_digest(expected, request.headers["X-Hub-Signature-256"])
 
 ## Delivery
 
-- Messages go out in the background, in order; a slow channel never holds
-  up the monitors. A message goes to all of a monitor's channels at once.
+- Messages go out in the background; a slow channel never holds up the
+  monitors, nor the other channels. A message goes to all of a monitor's
+  channels at once. Each channel gets its messages one after the other, in
+  order, so an alert's analysis follows the alert; a channel that is slow
+  or does not answer delays only its own messages.
 - Each request has a 10 second timeout (email: 10 seconds to connect, 30 for
   the whole exchange). A failure is retried after 5 seconds and again after
   30 seconds. A `4xx` answer other than `429 Too Many Requests`, an SMTP
@@ -163,9 +169,11 @@ ok = hmac.compare_digest(expected, request.headers["X-Hub-Signature-256"])
   again (a wrong token, URL or address).
 - Errors never show a URL's path, which can hold a secret (a Discord
   webhook's, a Telegram bot token): only its scheme and host.
-- Up to 256 messages wait in the queue; when it is full, further messages
-  are dropped and logged (`notification queue full`). Messages still queued
-  when Eyrie stops are lost.
+- Up to 256 messages wait to be handed to their channels, and up to 64
+  wait for each channel; when either is full, further messages are dropped
+  and logged (`notification queue full`, or `notification dropped: too
+  many are waiting for the channel`, which also counts as a failure).
+  Messages still waiting when Eyrie stops are lost.
 - Failures are logged (`notification failed`) and counted in the metric
   `eyrie_notifications_total{result="failed"}`.
 

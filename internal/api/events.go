@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,7 +47,7 @@ func (s *Server) Publish(ev engine.Event) {
 }
 
 // keepalive is how often an idle stream gets a comment, so proxies keep it
-// open.
+// open, and is checked for a session or token that ended.
 const keepalive = 25 * time.Second
 
 // events streams Server-Sent Events: "beat" with a heartbeat, "monitors"
@@ -71,17 +72,35 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}()
 	fmt.Fprint(w, ": connected\n\n")
 	flusher.Flush()
-	tick := time.NewTicker(keepalive)
+	tick := time.NewTicker(s.keepalive)
 	defer tick.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.stopping:
+			return
 		case msg := <-c:
 			w.Write(msg) //nolint:errcheck,gosec // the next write or the context ends a gone client
 		case <-tick.C:
+			// A stream outlives the request that opened it: it ends when
+			// its session or API token has.
+			if !s.stillAllowed(r) {
+				return
+			}
 			fmt.Fprint(w, ": keepalive\n\n")
 		}
 		flusher.Flush()
 	}
+}
+
+// stillAllowed reports whether the session or API token a read request
+// came with is still good: not signed out, expired, disabled or revoked.
+func (s *Server) stillAllowed(r *http.Request) bool {
+	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+		_, ok, err := s.Store.UseAPIToken(r.Context(), strings.TrimSpace(token), s.now())
+		return ok && err == nil
+	}
+	sess, err := s.loadSession(r)
+	return sess != nil && err == nil
 }

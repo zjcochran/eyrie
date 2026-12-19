@@ -9,6 +9,8 @@ package sso
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -103,6 +105,7 @@ func New(log *slog.Logger) *Client {
 // pending is a sign-in waiting for the provider to send the browser back.
 type pending struct {
 	verifier, nonce string
+	browser         [sha256.Size]byte // the hash of the starting browser's token
 	next            string
 	linkUser        int64
 	expires         time.Time
@@ -242,14 +245,17 @@ func randomString() string {
 // Start begins a sign-in and returns the provider's URL to send the browser
 // to. secret is the client secret in clear; redirect is Eyrie's callback
 // URL. next is where to go afterwards; linkUser, when not 0, is the
-// signed-in user who is linking their account.
-func (c *Client) Start(ctx context.Context, s Settings, secret, redirect, next string, linkUser int64) (string, error) {
+// signed-in user who is linking their account. browser is a random token
+// only the starting browser has (a cookie): Finish needs it again, so a
+// sign-in cannot be finished in another browser than the one it began in.
+// Only its hash is kept.
+func (c *Client) Start(ctx context.Context, s Settings, secret, redirect, next string, linkUser int64, browser string) (string, error) {
 	_, cfg, err := c.config(ctx, s, secret, redirect)
 	if err != nil {
 		return "", err
 	}
-	p := pending{verifier: oauth2.GenerateVerifier(), nonce: randomString(), next: next, linkUser: linkUser,
-		expires: c.now().Add(LoginTTL)}
+	p := pending{verifier: oauth2.GenerateVerifier(), nonce: randomString(), browser: sha256.Sum256([]byte(browser)),
+		next: next, linkUser: linkUser, expires: c.now().Add(LoginTTL)}
 	state := randomString()
 	c.mu.Lock()
 	for k, v := range c.pending {
@@ -303,10 +309,10 @@ func (r *Refused) Error() string { return r.Message }
 func refuse(format string, args ...any) error { return &Refused{fmt.Sprintf(format, args...)} }
 
 // Finish completes a sign-in from the callback's query: it checks the
-// state, exchanges the code with the PKCE verifier, verifies the ID token
+// state and that browser is the token Start was given, exchanges the code with the PKCE verifier, verifies the ID token
 // and its nonce, and applies the allowed group. Errors are *Refused, with a
 // message for the person signing in, or problems reaching the provider.
-func (c *Client) Finish(ctx context.Context, s Settings, secret, redirect string, q url.Values) (Login, error) {
+func (c *Client) Finish(ctx context.Context, s Settings, secret, redirect string, q url.Values, browser string) (Login, error) {
 	if e := q.Get("error"); e != "" {
 		return Login{}, refuse("%s refused the sign-in: %s %s", s.Name(), e, q.Get("error_description"))
 	}
@@ -316,6 +322,9 @@ func (c *Client) Finish(ctx context.Context, s Settings, secret, redirect string
 	c.mu.Unlock()
 	if !ok || c.now().After(p.expires) {
 		return Login{}, refuse("That sign-in link expired or was already used. Try again.")
+	}
+	if got := sha256.Sum256([]byte(browser)); browser == "" || subtle.ConstantTimeCompare(got[:], p.browser[:]) != 1 {
+		return Login{}, refuse("That sign-in was started in another browser. Try again.")
 	}
 	provider, cfg, err := c.config(ctx, s, secret, redirect)
 	if err != nil {

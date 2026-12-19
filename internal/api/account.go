@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"rsc.io/qr"
@@ -108,14 +109,23 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 // confirmPassword checks the signed-in user's current password, sent to
-// confirm a change.
+// confirm a change. A wrong one counts toward the sign-in rate limit, so a
+// stolen session does not allow any number of guesses.
 func (s *Server) confirmPassword(w http.ResponseWriter, r *http.Request, password string) bool {
-	ok, err := s.Store.VerifyPassword(r.Context(), sessionFrom(r).User.ID, password)
+	me, now := sessionFrom(r).User, s.now()
+	keys := []string{"ip:" + s.clientIP(r), "user:" + strings.ToLower(me.Username)}
+	if s.limiter.blocked(now, keys...) {
+		invalid(w, http.StatusTooManyRequests, "Too many wrong passwords. Try again in 15 minutes.")
+		return false
+	}
+	ok, err := s.Store.VerifyPassword(r.Context(), me.ID, password)
 	if err != nil {
 		s.fail(w, r, err)
 		return false
 	}
 	if !ok {
+		s.limiter.fail(now, keys...)
+		s.auditWarn(r, "wrong current password", "user", me.Username, "ip", s.clientIP(r))
 		invalid(w, http.StatusUnprocessableEntity, "Your current password is not right.")
 	}
 	return ok

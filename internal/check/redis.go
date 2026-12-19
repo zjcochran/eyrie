@@ -92,6 +92,8 @@ func (c *redisChecker) Check(ctx context.Context) Result {
 	}
 	defer conn.Close()
 	conn.SetDeadline(deadline(ctx)) //nolint:errcheck,gosec // a failure shows as a timeout
+	// A reply is at most MaxBody, after its line.
+	conn = &limitConn{Conn: conn, left: MaxBody + maxTalk}
 	start := time.Now()
 	var certExpires time.Time
 	if t.tls {

@@ -57,6 +57,33 @@ func (c *client) ssoSignIn(path string) *url.URL {
 	return loc
 }
 
+// linkStarted starts linking c's account (POST /api/v1/account/sso) and
+// returns the provider's URL.
+func (c *client) linkStarted() string {
+	c.e.t.Helper()
+	var start linkStart
+	if code := c.call("POST", "/api/v1/account/sso", nil, &start); code != http.StatusOK || start.URL == "" {
+		c.e.t.Fatalf("start linking: %d %+v", code, start)
+	}
+	return start.URL
+}
+
+// ssoLink links c's account through the provider and returns the callback's
+// redirect.
+func (c *client) ssoLink() *url.URL {
+	c.e.t.Helper()
+	back, err := ssotest.Approve(c.linkStarted())
+	if err != nil {
+		c.e.t.Fatal(err)
+	}
+	resp, body := c.do("GET", back.String(), nil)
+	loc, err := resp.Location()
+	if resp.StatusCode != http.StatusSeeOther || err != nil {
+		c.e.t.Fatalf("callback: %d %s", resp.StatusCode, body)
+	}
+	return loc
+}
+
 // session reads the browser's session and keeps its CSRF token.
 func (c *client) session() sessionView {
 	c.e.t.Helper()
@@ -225,15 +252,11 @@ func TestSSOLink(t *testing.T) {
 	configure(t, admin, p, map[string]any{"display_name": "Example ID"})
 	enableTwoFactor(t, e, admin)
 
-	// Linking needs a session.
-	if loc := e.client().ssoSignIn("/auth/oidc/login?link=1"); loc.Path != loginPage {
-		t.Errorf("link signed out: %s", loc)
-	}
-	loc := admin.ssoSignIn("/auth/oidc/login?link=1")
+	loc := admin.ssoLink()
+	var a accountView
 	if loc.Path != accountPage || loc.Query().Get("message") != "Example ID account linked. Two-factor sign-in is now off: use Example ID's." {
 		t.Fatalf("link: %s", loc)
 	}
-	var a accountView
 	admin.call("GET", "/api/v1/account", nil, &a)
 	if len(a.Identities) != 1 || a.Identities[0].Email != "alice@example.com" || a.TwoFactor.On || a.TwoFactor.Available {
 		t.Errorf("after linking: %+v", a)
@@ -246,14 +269,13 @@ func TestSSOLink(t *testing.T) {
 	}
 	// Another user cannot link the same identity.
 	bob, _ := e.addUser(admin, "bob", "viewer")
-	if loc := bob.ssoSignIn("/auth/oidc/login?link=1"); loc.Path != accountPage || !strings.Contains(loc.Query().Get("error"), "already linked to alice") {
+	if loc := bob.ssoLink(); loc.Path != accountPage || !strings.Contains(loc.Query().Get("error"), "already linked to alice") {
 		t.Errorf("link someone else's: %s", loc)
 	}
 	// Signed out between start and callback.
-	resp, _ := bob.do("GET", "/auth/oidc/login?link=1", nil)
-	back, _ := ssotest.Approve(resp.Header.Get("Location"))
+	back, _ := ssotest.Approve(bob.linkStarted())
 	bob.do("POST", "/api/v1/logout", nil)
-	resp, _ = bob.do("GET", back.String(), nil)
+	resp, _ := bob.do("GET", back.String(), nil)
 	if loc, _ := resp.Location(); loc == nil || !strings.Contains(loc.Query().Get("error"), "Sign in again") {
 		t.Errorf("link after signing out: %v", loc)
 	}
@@ -265,7 +287,7 @@ func TestSSOOnly(t *testing.T) {
 	e := newEnv(t)
 	admin := e.setup()
 	configure(t, admin, p, map[string]any{"display_name": "Example ID"})
-	admin.ssoSignIn("/auth/oidc/login?link=1")
+	admin.ssoLink()
 
 	// SSO only: passwords are refused, unless forced.
 	configure(t, admin, p, map[string]any{"sso_only": true, "display_name": "Example ID"})
@@ -290,7 +312,7 @@ func TestSSOUnlink(t *testing.T) {
 	e := newEnv(t)
 	admin := e.setup()
 	configure(t, admin, p, nil)
-	admin.ssoSignIn("/auth/oidc/login?link=1")
+	admin.ssoLink()
 	if code := admin.call("DELETE", "/api/v1/account/sso", nil, nil); code != http.StatusNoContent {
 		t.Errorf("unlink: %d", code)
 	}
@@ -348,5 +370,85 @@ func TestSSOPicture(t *testing.T) {
 	e.s.refreshSSOPicture(ctx, 999, l)
 	if !strings.Contains(e.log.String(), "cannot fetch the single sign-on profile picture") {
 		t.Error("not logged")
+	}
+}
+
+// A sign-in finishes only in the browser that started it: its callback link
+// signs nobody in from another browser (a login CSRF), and works once.
+func TestSSOOtherBrowser(t *testing.T) {
+	p := ssotest.New()
+	defer p.Close()
+	e := newEnv(t)
+	admin := e.setup()
+	configure(t, admin, p, nil)
+
+	attacker := e.client()
+	resp, _ := attacker.do("GET", "/auth/oidc/login", nil)
+	ck := cookie(resp, ssoCookie)
+	if ck == nil || ck.Value == "" || ck.Path != ssoPath || !ck.HttpOnly || ck.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("the cookie of a sign-in: %+v", ck)
+	}
+	back, err := ssotest.Approve(resp.Header.Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	victim := e.client()
+	resp, _ = victim.do("GET", back.String(), nil)
+	if loc, _ := resp.Location(); loc == nil || loc.Path != loginPage || !strings.Contains(loc.Query().Get("error"), "another browser") ||
+		cookie(resp, sessionCookie) != nil {
+		t.Errorf("callback in another browser: %v", loc)
+	}
+	if v := victim.session(); v.User != nil {
+		t.Errorf("signed in from another browser's link: %+v", v.User)
+	}
+	// The refusal used the link up, for its own browser too.
+	resp, _ = attacker.do("GET", back.String(), nil)
+	if loc, _ := resp.Location(); loc == nil || !strings.Contains(loc.Query().Get("error"), "already used") {
+		t.Errorf("the link again: %v", loc)
+	}
+	// The callback takes the cookie away.
+	if ck := cookie(resp, ssoCookie); ck == nil || ck.MaxAge >= 0 {
+		t.Errorf("the cookie after the callback: %+v", ck)
+	}
+}
+
+func TestSSOLinkErrors(t *testing.T) {
+	p := ssotest.New()
+	e := newEnv(t)
+	admin := e.setup()
+	if code, msg := admin.errorOf("POST", "/api/v1/account/sso", nil); code != http.StatusNotFound || msg != "Single sign-on is off." {
+		t.Errorf("link while off: %d %q", code, msg)
+	}
+	configure(t, admin, p, nil)
+	p.Close()
+	e.s.sso.Forget()
+	if code, msg := admin.errorOf("POST", "/api/v1/account/sso", nil); code != http.StatusBadGateway || !strings.Contains(msg, "Cannot reach") {
+		t.Errorf("link with the provider down: %d %q", code, msg)
+	}
+}
+
+// Linking needs a session and its CSRF token: a link anyone can send (a
+// GET) starts nothing, and leaves two-factor sign-in on.
+func TestSSOLinkNeedsPost(t *testing.T) {
+	p := ssotest.New()
+	defer p.Close()
+	e := newEnv(t)
+	admin := e.setup()
+	configure(t, admin, p, nil)
+	enableTwoFactor(t, e, admin)
+	if code := e.client().call("POST", "/api/v1/account/sso", nil, nil); code != http.StatusUnauthorized {
+		t.Errorf("link signed out: %d", code)
+	}
+	if resp, _ := admin.do("POST", "/api/v1/account/sso", nil, "X-CSRF-Token", "wrong"); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("link without the CSRF token: %d", resp.StatusCode)
+	}
+	resp, _ := admin.do("GET", "/auth/oidc/login?link=1", nil)
+	if loc, _ := resp.Location(); resp.StatusCode != http.StatusSeeOther || loc == nil || loc.Path != accountPage ||
+		loc.Query().Get("error") == "" || cookie(resp, ssoCookie) != nil {
+		t.Errorf("link with a GET: %d %v", resp.StatusCode, loc)
+	}
+	var a accountView
+	if admin.call("GET", "/api/v1/account", nil, &a); len(a.Identities) != 0 || !a.TwoFactor.On {
+		t.Errorf("after a GET link: %+v", a)
 	}
 }
