@@ -118,6 +118,15 @@ func (e *eyrie) last() agentauth.Report {
 	return e.reports[len(e.reports)-1]
 }
 
+// seen returns, under the lock, how many times agents enrolled, the key
+// Eyrie has and the keys rotated to: a request still on its way can
+// change them.
+func (e *eyrie) seen() (int, agentauth.PublicKey, []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.enrolls, e.key, append([]string(nil), e.rotated...)
+}
+
 func (e *eyrie) count() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -177,8 +186,12 @@ func TestRun(t *testing.T) {
 	if err := runUntil(t, a, func() bool { return e.count() >= 2 }); err != nil {
 		t.Fatal(err)
 	}
-	if e.enrolls != 1 || e.reports[0].Hostname != "node1" || len(e.reports[0].Workloads) != 1 || e.reports[0].Platform != "docker" {
-		t.Errorf("enrolls %d, reports %+v", e.enrolls, e.reports)
+	// Under the lock: a request still on its way can add a report.
+	e.mu.Lock()
+	enrolls, first := e.enrolls, e.reports[0]
+	e.mu.Unlock()
+	if enrolls != 1 || first.Hostname != "node1" || len(first.Workloads) != 1 || first.Platform != "docker" {
+		t.Errorf("enrolls %d, first report %+v", enrolls, first)
 	}
 	if err := Healthy(a.Cfg.Dir, time.Now()); err != nil {
 		t.Error(err)
@@ -207,20 +220,20 @@ func TestRun(t *testing.T) {
 	if err := runUntil(t, a2, func() bool { return e.count() > n }); err != nil {
 		t.Fatal(err)
 	}
-	if e.enrolls != 1 {
-		t.Errorf("enrolled %d times", e.enrolls)
+	if enrolls, _, _ := e.seen(); enrolls != 1 {
+		t.Errorf("enrolled %d times", enrolls)
 	}
 
 	// A new token: enrolled again, with a new key.
-	old := e.key
+	_, old, _ := e.seen()
 	a3 := New(a.Cfg, a.Lister, nil, a.Log)
 	os.WriteFile(filepath.Join(a.Cfg.Dir, stateFile), []byte(`{"agent":7,"name":"edge","token":"other"}`), 0o600)
 	n = e.count()
 	if err := runUntil(t, a3, func() bool { return e.count() > n }); err != nil {
 		t.Fatal(err)
 	}
-	if e.enrolls != 2 || e.key.Equal(old) {
-		t.Errorf("re-enrolled %d times, same key %v", e.enrolls, e.key.Equal(old))
+	if enrolls, key, _ := e.seen(); enrolls != 2 || key.Equal(old) {
+		t.Errorf("re-enrolled %d times, same key %v", enrolls, key.Equal(old))
 	}
 }
 
@@ -320,7 +333,7 @@ func TestRotate(t *testing.T) {
 	// nosemgrep
 	b, _ := os.ReadFile(filepath.Join(a.Cfg.Dir, keyFile))
 	k, err := agentauth.ParseKey(string(b))
-	if err != nil || k.Public().String() != e.rotated[0] {
+	if _, _, keys := e.seen(); err != nil || k.Public().String() != keys[0] {
 		t.Errorf("the key file has not the new key: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(a.Cfg.Dir, nextKeyFile)); !os.IsNotExist(err) {
@@ -335,7 +348,7 @@ func TestRotate(t *testing.T) {
 	if err := runUntil(t, a3, func() bool { return rotated(e, a.Cfg.Dir, 2) }); err != nil {
 		t.Fatal(err)
 	}
-	if e.rotated[1] != next.Public().String() {
+	if _, _, keys := e.seen(); keys[1] != next.Public().String() {
 		t.Error("not the saved key")
 	}
 	// A garbage key.next is dropped.
