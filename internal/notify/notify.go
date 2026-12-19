@@ -190,10 +190,14 @@ type Notifier struct {
 	// Analyst explains down alerts, in a message after each; nil sends none.
 	Analyst Analyst
 
-	queue        chan job
-	once         sync.Once
-	mu           sync.Mutex
-	last         map[int64]Result
+	queue chan job
+	once  sync.Once
+	mu    sync.Mutex
+	last  map[int64]Result
+	// channels are the queues of the channels messages went to, by channel
+	// ID: each has a goroutine that sends its messages in order, so a
+	// channel that is slow or down delays only itself.
+	channels     map[int64]chan delivery
 	settings     atomic.Pointer[Settings]
 	sent, failed atomic.Uint64
 }
@@ -213,10 +217,20 @@ type job struct {
 	channels  []int64
 }
 
+// delivery is a message for one channel.
+type delivery struct {
+	channel store.Channel
+	msg     Message
+}
+
+// perChannel is how many messages wait for one channel; more are dropped.
+const perChannel = 64
+
 func (n *Notifier) init() {
 	n.once.Do(func() {
 		n.queue = make(chan job, 256)
 		n.last = map[int64]Result{}
+		n.channels = map[int64]chan delivery{}
 		if n.Client == nil {
 			n.Client = &http.Client{Timeout: 10 * time.Second}
 		}
@@ -258,7 +272,8 @@ func (n *Notifier) enqueue(j job) {
 	}
 }
 
-// Run loads the settings and delivers queued messages until ctx ends.
+// Run loads the settings and hands queued messages to their channels until
+// ctx ends. Messages still waiting then are not sent.
 func (n *Notifier) Run(ctx context.Context) {
 	n.init()
 	if s, err := LoadSettings(ctx, n.Store); err != nil {
@@ -303,17 +318,46 @@ func (n *Notifier) deliver(ctx context.Context, j job) {
 		n.Log.Error("cannot read the channels", "err", err)
 		return
 	}
-	var wg sync.WaitGroup
 	for _, sc := range chans {
-		wg.Go(func() {
-			c, err := FromStore(sc, n.Secrets)
-			if err == nil {
-				err = n.sendRetrying(ctx, c, j.msg)
-			}
-			n.record(sc.ID, sc.Name, j.msg, err)
-		})
+		select {
+		case n.channelQueue(ctx, sc.ID) <- delivery{sc, j.msg}:
+		default:
+			n.failed.Add(1)
+			n.Log.Warn("notification dropped: too many are waiting for the channel", "channel", sc.Name, "title", j.msg.Title,
+				"event", j.msg.Event, "monitor_id", j.monitorID)
+		}
 	}
-	wg.Wait()
+}
+
+// channelQueue is the queue of a channel's messages. The first message
+// for a channel starts the goroutine that sends them, until ctx ends.
+func (n *Notifier) channelQueue(ctx context.Context, id int64) chan delivery {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	q, ok := n.channels[id]
+	if !ok {
+		q = make(chan delivery, perChannel)
+		n.channels[id] = q
+		go n.sendQueued(ctx, q)
+	}
+	return q
+}
+
+// sendQueued sends a channel's messages one after the other, with their
+// retries, so they arrive in the order they were queued.
+func (n *Notifier) sendQueued(ctx context.Context, q <-chan delivery) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case d := <-q:
+			c, err := FromStore(d.channel, n.Secrets)
+			if err == nil {
+				err = n.sendRetrying(ctx, c, d.msg)
+			}
+			n.record(d.channel.ID, d.channel.Name, d.msg, err)
+		}
+	}
 }
 
 // chosen returns the channels with these IDs that still exist and are on.

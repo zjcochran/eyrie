@@ -55,9 +55,11 @@ showed in an earlier version was replaced by the monitors in it.
   within 7 days (see [Maintenance windows](maintenance.md)).
 - Each section's monitors: status (**up**, **down**, **maintenance**,
   **paused** or **unknown**; a pending monitor shows up until its retries
-  run out), uptime over 90 days, and a bar for each of the last 90 days
-  (days in UTC): green at 99.9% and over, amber from 95%, red below, grey
-  without checks.
+  run out; a dot in the status colour with its symbol: ✓ up, ✕ down,
+  ⏸ maintenance, – paused, ? unknown), uptime over 90 days, and a bar for each of the last 90 days
+  (days in UTC): green and full height at 99.9% and over, amber and lower
+  from 95%, red and lowest below, a grey line without checks, so a day is
+  told by its height as well as its colour.
 - Incidents resolved in the last 14 days.
 
 The page reloads its data every minute.

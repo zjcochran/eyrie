@@ -315,7 +315,10 @@ func TestDeliveryProblems(t *testing.T) {
 	n.Store.CreateMonitor(context.Background(), store.Monitor{Name: "DB", Type: "port", Active: true, Interval: time.Minute,
 		RetryInterval: time.Minute, Timeout: time.Second, Config: json.RawMessage(`{}`)}, t0)
 	n.Store.SetMonitorChannels(context.Background(), 1, []int64{sc.ID})
-	n.deliver(context.Background(), job{monitorID: 1, msg: testMessage()})
+	work, stop := context.WithCancel(context.Background())
+	defer stop()
+	n.deliver(work, job{monitorID: 1, msg: testMessage()})
+	waitFor(t, "the broken channel's result", func() bool { _, ok := n.Last(sc.ID); return ok })
 	if r, ok := n.Last(sc.ID); !ok || r.Err == "" {
 		t.Errorf("broken channel: %+v %v", r, ok)
 	}

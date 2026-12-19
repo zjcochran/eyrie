@@ -7,6 +7,7 @@
   import { type Beat, type Count, type Monitor, type Status, message } from '../lib/api.ts';
   import { normalize } from '../lib/appearance.ts';
   import { band, dayOf, lastDays } from '../lib/bento.ts';
+  import { clock, runClock } from '../lib/clock.svelte.ts';
   import { ago, daysUntil, duration, millis, percent, type Point } from '../lib/format.ts';
   import { detailText, figures, isTimeValue, lasted, outageLength, outages, pageOf, statusWord } from '../lib/pages.ts';
   import { live, onBeat } from '../lib/live.svelte.ts';
@@ -35,6 +36,8 @@
   let checking = $state(false); // Check now was clicked; its heartbeat has not arrived
   let manualMessage = $state('');
   let now = $state(Date.now());
+  // What is shown relative to now ("5 s ago", "2 min late") follows the clock.
+  $effect(() => runClock());
 
   const days = { '24h': 1, '7d': 7, '30d': 30 };
   const periods = ['24h', '7d', '30d'] as const;
@@ -85,7 +88,10 @@
     }
   }
 
+  // Counts the charts asked for, so that only the latest answer is shown.
+  let charting = 0;
   async function loadChart() {
+    const n = ++charting;
     now = Date.now();
     if (period === '24h') {
       const old = [...beats].reverse();
@@ -96,6 +102,7 @@
       return;
     }
     const hours = await api.hours(id, days[period]);
+    if (n !== charting) return;
     points = hours.map((h) => ({ t: Date.parse(h.start), v: h.avg_latency_ms, down: h.down > 0 }));
     cpuPoints = hours.map((h) => ({ t: Date.parse(h.start), v: h.avg_usage?.cpu ?? null, down: h.down > 0 }));
     memoryPoints = hours.map((h) => ({ t: Date.parse(h.start), v: h.avg_usage?.memory ?? null, down: h.down > 0 }));
@@ -200,8 +207,30 @@
     }
   }
 
+  // The push URL as shown, to select when it cannot be copied.
+  let urlBox = $state<HTMLElement>();
+  // copy puts the text on the clipboard. Browsers offer the clipboard only
+  // over HTTPS (or on localhost): otherwise, or when it is refused, the URL
+  // is selected and copied the older way; where that fails too, it stays
+  // selected and the notice says to copy it by hand.
   function copy(text: string) {
-    navigator.clipboard?.writeText(text).then(() => (notice = { ok: true, text: 'Copied.' }));
+    const selected = () => {
+      if (urlBox) getSelection()?.selectAllChildren(urlBox);
+      let done = false;
+      try {
+        done = urlBox !== undefined && document.execCommand('copy');
+      } catch {
+        // Not allowed here.
+      }
+      notice = done
+        ? { ok: true, text: 'Copied.' }
+        : { ok: false, text: 'Could not copy from here: the URL is selected, copy it by hand (Ctrl+C or ⌘C).' };
+    };
+    if (!navigator.clipboard) {
+      selected();
+      return;
+    }
+    navigator.clipboard.writeText(text).then(() => (notice = { ok: true, text: 'Copied.' }), selected);
   }
 </script>
 
@@ -228,7 +257,7 @@
         {#if m.description}<p class="muted desc">{m.description}</p>{/if}
       </div>
       <span class="pill {m.active ? m.status.status : 'paused'}"
-        ><i></i>{m.active ? label(m.status.status) : 'Paused'}{m.active && m.status.since ? ` · ${ago(m.status.since, now).replace(' ago', '')}` : ''}</span
+        ><i></i>{m.active ? label(m.status.status) : 'Paused'}{m.active && m.status.since ? ` · ${ago(m.status.since, clock.now).replace(' ago', '')}` : ''}</span
       >
     </div>
     {#if admin}
@@ -260,7 +289,7 @@
       <div class="card kpi">
         <span class="k">Next push due</span>
         {#if dueBy}
-          <span class="v text">{dueBy > now ? `in ${lasted(dueBy - now)}` : `${lasted(now - dueBy)} late`}</span><span class="s muted">{new Date(dueBy).toLocaleString()}</span>
+          <span class="v text">{dueBy > clock.now ? `in ${lasted(dueBy - clock.now)}` : `${lasted(clock.now - dueBy)} late`}</span><span class="s muted">{new Date(dueBy).toLocaleString()}</span>
         {:else}
           <span class="v">—</span><span class="s muted">no push yet</span>
         {/if}
@@ -270,7 +299,7 @@
       <div class="card kpi">
         <span class="k">{f.name}</span>
         {#if isTimeValue(f.value)}
-          <span class="v text">{ago(f.value, now)}</span><span class="s muted">{detailText(f.value)}</span>
+          <span class="v text">{ago(f.value, clock.now)}</span><span class="s muted">{detailText(f.value)}</span>
         {:else}
           <span class="v text" title={f.value}>{f.value}</span>
         {/if}
@@ -289,7 +318,7 @@
       </div>
     {/if}
     <div class="card kpi">
-      <span class="k">Last check</span><span class="v">{ago(m.status.last_check, now)}</span>
+      <span class="k">Last check</span><span class="v">{ago(m.status.last_check, clock.now)}</span>
       <span class="s" class:bad={m.status.status === 'down'} class:muted={m.status.status !== 'down'}>{m.status.message || '–'}</span>
     </div>
     {#if showCert}<div class="card kpi">
@@ -307,7 +336,7 @@
     <section class="card">
       <h2>Push URL</h2>
       <p>Call this URL from your job at least every {duration(m.interval)}; add <code>status=down</code> to report a failure.</p>
-      <div class="row"><code class="url">{m.push_url}</code><button onclick={() => copy(m.push_url ?? '')}>Copy</button></div>
+      <div class="row"><code class="url" bind:this={urlBox}>{m.push_url}</code><button onclick={() => copy(m.push_url ?? '')}>Copy</button></div>
     </section>
   {/if}
 
@@ -398,7 +427,7 @@
         <h2>Elsewhere right now</h2>
         {#each elsewhere.slice(0, 3) as x (x.id)}
           <a class="else" href="/monitors/{x.id}" onclick={link}
-            ><i></i><span class="grow"><strong>{x.name} is down</strong><span class="muted block small">{x.status.message}{x.status.since ? ` · ${ago(x.status.since, now)}` : ''}</span></span></a
+            ><i></i><span class="grow"><strong>{x.name} is down</strong><span class="muted block small">{x.status.message}{x.status.since ? ` · ${ago(x.status.since, clock.now)}` : ''}</span></span></a
           >
         {:else}
           <p class="muted">Every other monitor is answering.</p>

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -99,29 +100,93 @@ type querier interface {
 
 // Export reads the configuration and, with history, the monitors' state
 // and history from since onwards (all of it when since is zero), in one
-// consistent read.
+// consistent read. The history is held in memory: ExportTo does not.
 func (s *Store) Export(ctx context.Context, history bool, since time.Time) (Snapshot, error) {
 	q, done, err := s.readTx(ctx)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	defer done()
-	snap := Snapshot{Config: map[string][]Row{}}
-	for _, t := range ConfigTables {
-		if snap.Config[t], err = s.dump(ctx, q, t, "", 0); err != nil {
-			return Snapshot{}, fmt.Errorf("export %s: %w", t, err)
-		}
-	}
-	if !history {
-		return snap, nil
+	snap := Snapshot{}
+	if snap.Config, err = s.dumpConfig(ctx, q); err != nil || !history {
+		return snap, err
 	}
 	snap.History = map[string][]Row{}
 	for _, h := range historyTables {
-		if snap.History[h.name], err = s.dump(ctx, q, h.name, h.column, millisOrZero(since)); err != nil {
+		if snap.History[h.name], err = s.dumpAll(ctx, q, h.name, h.column, millisOrZero(since)); err != nil {
 			return Snapshot{}, fmt.Errorf("export %s: %w", h.name, err)
 		}
 	}
 	return snap, nil
+}
+
+// dumpConfig reads every configuration table.
+func (s *Store) dumpConfig(ctx context.Context, q querier) (map[string][]Row, error) {
+	config := map[string][]Row{}
+	for _, t := range ConfigTables {
+		rows, err := s.dumpAll(ctx, q, t, "", 0)
+		if err != nil {
+			return nil, fmt.Errorf("export %s: %w", t, err)
+		}
+		config[t] = rows
+	}
+	return config, nil
+}
+
+// dumpAll is dump into a slice.
+func (s *Store) dumpAll(ctx context.Context, q querier, table, timeColumn string, since int64) ([]Row, error) {
+	rows := []Row{}
+	err := s.dump(ctx, q, table, timeColumn, since, func(r Row) error { rows = append(rows, r); return nil })
+	return rows, err
+}
+
+// ExportTo reads the configuration and hands it to use, with a function
+// that writes the monitors' state and history from since onwards (all of
+// it when since is zero) as the JSON of Snapshot.History, row by row: a
+// long history is never held in memory. Both are of one consistent read,
+// which ends when use returns.
+func (s *Store) ExportTo(ctx context.Context, since time.Time, use func(config map[string][]Row, history func(io.Writer) error) error) error {
+	q, done, err := s.readTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	config, err := s.dumpConfig(ctx, q)
+	if err != nil {
+		return err
+	}
+	return use(config, func(w io.Writer) error {
+		for i, h := range historyTables {
+			open := `,"` + h.name + `":[`
+			if i == 0 {
+				open = `{"` + h.name + `":[`
+			}
+			if _, err := io.WriteString(w, open); err != nil {
+				return err
+			}
+			first := true
+			err := s.dump(ctx, q, h.name, h.column, millisOrZero(since), func(r Row) error {
+				b, err := json.Marshal(r)
+				if err != nil {
+					return err
+				}
+				if !first {
+					b = append([]byte{','}, b...)
+				}
+				first = false
+				_, err = w.Write(b)
+				return err
+			})
+			if err != nil {
+				return fmt.Errorf("export %s: %w", h.name, err)
+			}
+			if _, err := io.WriteString(w, "]"); err != nil {
+				return err
+			}
+		}
+		_, err := io.WriteString(w, "}")
+		return err
+	})
 }
 
 // readTx starts a read that sees one moment of the database. On SQLite it
@@ -209,11 +274,12 @@ func kindOf(typ string) string {
 	return kindText
 }
 
-// dump reads a table's rows; with a time column, only those from since on.
-func (s *Store) dump(ctx context.Context, q querier, table, timeColumn string, since int64) ([]Row, error) {
+// dump reads a table's rows, handing each to row; with a time column, only
+// those from since on.
+func (s *Store) dump(ctx context.Context, q querier, table, timeColumn string, since int64, row func(Row) error) error {
 	cols, err := s.columns(ctx, q, table)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	query := `SELECT * FROM ` + table
 	var args []any
@@ -231,30 +297,31 @@ func (s *Store) dump(ctx context.Context, q querier, table, timeColumn string, s
 	// nosemgrep
 	rows, err := q.QueryContext(ctx, s.q(query), args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 	names, err := rows.Columns()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	out := []Row{}
+	vals := make([]any, len(names))
+	ptrs := make([]any, len(names))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
 	for rows.Next() {
-		vals := make([]any, len(names))
-		ptrs := make([]any, len(names))
-		for i := range vals {
-			ptrs[i] = &vals[i]
-		}
 		if err := rows.Scan(ptrs...); err != nil {
-			return nil, err
+			return err
 		}
 		r := Row{}
 		for i, n := range names {
 			r[n] = exportValue(cols[n].kind, vals[i])
 		}
-		out = append(out, r)
+		if err := row(r); err != nil {
+			return err
+		}
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 // exportValue writes a value the same way whichever database it came from.

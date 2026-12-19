@@ -3,7 +3,7 @@
 // and changes of status, and the choices of colour vision and text size.
 // Pure functions, so the tests can run them.
 import type { Beat, Status } from './api.ts';
-import type { Point } from './format.ts';
+import { type Point, percent } from './format.ts';
 
 export type Vision = 'typical' | 'red-green' | 'blue-yellow' | 'monochrome';
 
@@ -57,6 +57,15 @@ export function beatSummary(beats: Beat[]): string {
   const parts = order.filter((s) => counts.get(s)).map((s) => `${counts.get(s)} ${statusWords[s].word}`);
   const last = beats[beats.length - 1];
   return `Last ${plural(beats.length, 'check')}: ${parts.join(', ')}. The latest was ${statusWords[last.status].word}.`;
+}
+
+/** A status page's bar of days in words: "Uptime of the last 90 days: 99.95%. Not fully up on 2 days." */
+export function daysSummary(days: { uptime: number | null }[], uptime: number | null): string {
+  const down = days.filter((d) => d.uptime !== null && d.uptime < 0.999).length;
+  return (
+    `Uptime of the last ${plural(days.length, 'day')}: ${uptime === null ? 'no data' : percent(uptime)}. ` +
+    (down ? `Not fully up on ${plural(down, 'day')}.` : 'No day with downtime.')
+  );
 }
 
 /** A chart in words: its period, the lowest, average, highest and latest values, and the checks that were down. */

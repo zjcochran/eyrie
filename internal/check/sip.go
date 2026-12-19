@@ -112,6 +112,9 @@ func (c *sipChecker) Check(ctx context.Context) Result {
 	}
 	defer conn.Close()
 	conn.SetDeadline(deadline(ctx)) //nolint:errcheck,gosec // a failure shows as a timeout
+	if network == "tcp" {
+		conn = &limitConn{Conn: conn, left: maxTalk}
+	}
 	var certExpires time.Time
 	if s.Transport == "tls" {
 		tc := tls.Client(conn, &tls.Config{ServerName: s.Host, InsecureSkipVerify: s.IgnoreTLS}) //nolint:gosec // G402: only when a monitor asks to ignore TLS errors

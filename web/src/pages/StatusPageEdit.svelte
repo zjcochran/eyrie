@@ -10,7 +10,7 @@
     type Tag,
     message,
   } from '../lib/api.ts';
-  import { badgeURLs, incidentLabels, incidentStatuses } from '../lib/incidents.ts';
+  import { badgeURLs, incidentLabels, incidentStatuses, keepDrafts } from '../lib/incidents.ts';
   import { live } from '../lib/live.svelte.ts';
   import { go, link } from '../lib/nav.svelte.ts';
   import { api, app } from '../lib/session.svelte.ts';
@@ -61,7 +61,8 @@
 
   async function loadIncidents() {
     incidents = await api.incidents(id);
-    updates = Object.fromEntries(incidents.map((i) => [i.id, { status: i.status, message: '' }]));
+    // What is being written for the other incidents stays.
+    updates = keepDrafts(incidents, updates);
   }
 
   onMount(async () => {
@@ -119,7 +120,8 @@
 
   function uploadLogo(event: Event) {
     const file = (event.target as HTMLInputElement).files?.[0];
-    if (file) run(async () => (fill(await api.uploadLogo(id, file)), 'Logo saved.'));
+    // Only the logo changes: what is being edited in the form stays.
+    if (file) run(async () => ((saved = await api.uploadLogo(id, file)), 'Logo saved.'));
   }
 
   function openIncident(event: SubmitEvent) {
@@ -137,6 +139,7 @@
     const u = updates[i.id];
     run(async () => {
       await api.updateIncident(i.id, u.status, u.message);
+      u.message = '';
       await loadIncidents();
       return 'Update posted.';
     });
@@ -236,7 +239,7 @@
       {#if saved.logo_url}<img class="logo" src={saved.logo_url} alt="The page's logo" />{/if}
       <div class="row">
         <label class="button">Upload <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" onchange={uploadLogo} hidden /></label>
-        {#if saved.logo_url}<button disabled={busy} onclick={() => run(async () => (fill(await api.removeLogo(id)), 'Logo removed.'))}>Remove</button>{/if}
+        {#if saved.logo_url}<button disabled={busy} onclick={() => run(async () => ((saved = await api.removeLogo(id)), 'Logo removed.'))}>Remove</button>{/if}
       </div>
     </section>
   {/if}

@@ -195,6 +195,29 @@ func newBackups(t *testing.T) (*Backups, *time.Time) {
 	return b, &now
 }
 
+// TestWriteHistory checks the file Write streams: one JSON object, with
+// the history when asked for, and only then.
+func TestWriteHistory(t *testing.T) {
+	b, _ := newBackups(t)
+	ctx := context.Background()
+	var buf bytes.Buffer
+	if _, err := b.Write(ctx, &buf, "all", pass); err != nil {
+		t.Fatal(err)
+	}
+	// The history is in the file when asked for, and only then.
+	if _, snap, err := b.Read(ctx, bytes.NewReader(buf.Bytes()), pass); err != nil || snap.History == nil || snap.History["heartbeats"] == nil {
+		t.Errorf("history: %v %v", snap.History, err)
+	}
+	var none bytes.Buffer
+	b.Write(ctx, &none, "none", pass)
+	if _, snap, err := b.Read(ctx, &none, pass); err != nil || snap.History != nil {
+		t.Errorf("no history: %v %v", snap.History, err)
+	}
+	if !bytes.HasSuffix(buf.Bytes(), []byte("\"}\n")) || !json.Valid(buf.Bytes()) {
+		t.Error("the file is not one JSON object")
+	}
+}
+
 func TestWriteRead(t *testing.T) {
 	b, _ := newBackups(t)
 	ctx := context.Background()

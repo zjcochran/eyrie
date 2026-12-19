@@ -222,7 +222,9 @@
       {:else}
         <p>Link your {account.sso.name} account to sign in with it. Linking turns off two-factor sign-in here: use {account
             .sso.name}'s.</p>
-        <a class="button" href="/auth/oidc/login?link=1">Link my {account.sso.name} account</a>
+        <button onclick={() => run(async () => window.location.assign((await api.linkSSO()).url))} disabled={busy}
+          >Link my {account.sso.name} account</button
+        >
       {/if}
     </section>
   {/if}

@@ -43,7 +43,7 @@
     {:else if route.page === 'home'}
       <Home />
     {:else if route.page === 'monitor'}
-      <MonitorPage id={route.id} />
+      {#key route.id}<MonitorPage id={route.id} />{/key}
     {:else if route.page === 'group'}
       {#key route.id}<GroupPage id={route.id} {admin} />{/key}
     {:else if admin}

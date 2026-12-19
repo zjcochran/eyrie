@@ -500,20 +500,26 @@ func (s *Server) updateMonitor(w http.ResponseWriter, r *http.Request) {
 		invalid(w, http.StatusUnprocessableEntity, capitalize(err.Error())+".")
 		return
 	}
-	m, err := s.Store.UpdateMonitor(r.Context(), m, s.now())
+	// The monitor, its channels and its tags are saved together or not at
+	// all: a refused channel or tag leaves the monitor as it was.
+	var tags *[]store.MonitorTag
+	if b.Tags != nil {
+		list := []store.MonitorTag{}
+		for _, t := range *b.Tags {
+			list = append(list, store.MonitorTag{TagID: t.ID, Value: t.Value})
+		}
+		tags = &list
+	}
+	m, err := s.Store.UpdateMonitorWith(r.Context(), m, s.now(), b.Channels, tags)
 	if err != nil {
 		s.storeError(w, r, err)
 		return
 	}
-	if b.Channels != nil {
-		if err := s.Store.SetMonitorChannels(r.Context(), m.ID, *b.Channels); err != nil {
-			s.storeError(w, r, err)
-			return
+	if tags != nil {
+		// Maintenance windows can be for tags.
+		if err := s.Engine.ReloadMaintenance(r.Context()); err != nil {
+			s.Log.Error("cannot read the maintenance windows again", "err", err)
 		}
-	}
-	if err := s.setTags(r, m.ID, b); err != nil {
-		s.storeError(w, r, err)
-		return
 	}
 	s.audit(r, "monitor changed", "monitor", m.Name, "by", sessionFrom(r).User.Username)
 	s.engineChanged(w, r, http.StatusOK, m)

@@ -11,8 +11,10 @@ One server (`internal/api`) answers everything on `EYRIE_LISTEN`.
   `400` for a body that is not JSON (at most 64 KiB), `401` when not signed
   in, `403` when not allowed, `404` for something that does not exist,
   `422` for a request that was understood but refused (a short password,
-  the last admin), `429` for too many failed sign-ins, `500` for a failure
-  of Eyrie itself (logged as `request failed`).
+  the last admin), `429` for too many failed sign-ins or wrong current
+  passwords, `500` for a failure of Eyrie itself (logged as `request
+  failed` with the route). A `500` says what failed only to a signed-in
+  user; otherwise it is `{"error":"Something went wrong."}`.
 - Times are RFC 3339 in UTC; `null` means never.
 - **Session** routes need the session cookie (`eyrie_session`). Requests
   other than `GET` and `HEAD` on them must also send the session's CSRF
@@ -46,8 +48,8 @@ What of this stays the same between versions is in
 | `POST /api/v1/login` | public | `{"username","password"}` | `200` session; or `200` `{"two_factor":true}` and the `eyrie_2fa` cookie when a code must follow. `401` wrong username or password (the same for a disabled account), `403` when password sign-in is off, `429` rate limited. |
 | `POST /api/v1/login/code` | the `eyrie_2fa` cookie | `{"code"}`: from the app, or a recovery code | `200` session. `401` wrong code, or the step expired or used its 5 tries; `429` rate limited. |
 | `POST /api/v1/logout` | public | | `204`; ends the session if there is one and clears the cookie. |
-| `GET /auth/oidc/login?next=<path>` | public, single sign-on on | | `302` to the provider. With `link=1` and a session, links the signed-in account instead (without a session: `303` to `/login`). `404` while single sign-on is off. |
-| `GET /auth/oidc/callback` | the provider sends the browser here | | `303` to `next` (a local path, else `/`) signed in; to `/login?error=<message>` when refused; after linking, to `/settings/account?message=<message>` or `?error=<message>`. `404` while single sign-on is off. |
+| `GET /auth/oidc/login?next=<path>` | public, single sign-on on | | `302` to the provider, with the `eyrie_sso` cookie (path `/auth/oidc`, `HttpOnly`, `SameSite=Lax`, 10 minutes) that the callback needs. `404` while single sign-on is off. Linking does not start here (`POST /api/v1/account/sso` does): `link=1` answers `303` to `/settings/account?error=<message>`. |
+| `GET /auth/oidc/callback` | the provider sends the browser here | | `303` to `next` (a local path, else `/`) signed in; to `/login?error=<message>` when refused, which includes a browser without the `eyrie_sso` cookie of the one that started; after linking, to `/settings/account?message=<message>` or `?error=<message>`. `404` while single sign-on is off. |
 
 #### Session
 
@@ -109,7 +111,7 @@ All session routes.
 | Method and path | Body | Answer |
 | --- | --- | --- |
 | `GET /api/v1/account` | | `200` `{"user", "identities":[{"issuer","email","linked_at"}], "two_factor":{"available","on","codes_left"}, "sso":{"enabled","name"}}` |
-| `PUT /api/v1/account/password` | `{"current","new"}` | `200` session with a new CSRF token: every session of the account ends and this browser gets a new one. `422` wrong current password, a new one too short, or an account without a password. |
+| `PUT /api/v1/account/password` | `{"current","new"}` | `200` session with a new CSRF token: every session of the account ends and this browser gets a new one. `422` wrong current password, a new one too short, or an account without a password. `429` after 5 wrong current passwords or failed sign-ins in 15 minutes, as for the three routes below that take a password. |
 | `POST /api/v1/account/two-factor/setup` | | `200` `{"secret","uri","qr","sealed"}`: the key, its `otpauth://` link, the QR code as a `data:image/png` URL, and the key sealed with the instance key. Nothing is stored. `422` when two-factor sign-in is on or not available. |
 | `POST /api/v1/account/two-factor/enable` | `{"sealed","code","password"}` | `200` `{"codes":[…]}`: 10 recovery codes, shown once. `422` wrong password, wrong code, or a `sealed` value that does not open. |
 | `POST /api/v1/account/two-factor/recovery-codes` | `{"password"}` | `200` `{"codes":[…]}`, replacing all earlier codes. `422` when off or wrong password. |
@@ -118,6 +120,7 @@ All session routes.
 | `PUT /api/v1/account/picture` | the image itself | `200` user. PNG, JPEG, GIF or WebP by content, at most 1 MiB; otherwise `422`. |
 | `DELETE /api/v1/account/picture` | | `200` user. Removing a picture from single sign-on also stops single sign-on from setting one. |
 | `POST /api/v1/account/picture/sso` | | `200` user: single sign-on may set the picture again, from the next sign-in. |
+| `POST /api/v1/account/sso` | | `200` `{"url"}`: the provider's address to send the browser to, to link the account, with the `eyrie_sso` cookie; the callback then answers as below `GET /auth/oidc/callback`. `404` while single sign-on is off, `502` when the provider cannot be reached. |
 | `DELETE /api/v1/account/sso` | | `204`, unlinks single sign-on. `422` for an account without a password. |
 | `GET /api/v1/users/{id}/picture` | | The image, `Cache-Control: private, max-age=86400`. Only your own, or anyone's for admins; `404` otherwise and when there is none. |
 
@@ -289,7 +292,7 @@ The keys themselves are never returned. `claude_code` is `null` unless
 | `GET /api/v1/monitors/{id}/hours?days=<n>` | read | | `200` `[{"start","up","down","avg_latency_ms","avg_usage","avg_value"}]`: hourly counts for the last `n` days (default 7, most 35), oldest first; hours without checks are left out; as last worked out in the background (empty before the first time). `avg_usage` (`{"cpu","memory"}`, the mean use) only for hours with system-resources checks; `avg_value`, the mean of the heartbeats' `value`, only for hours with one |
 | `GET /api/v1/monitors/{id}/storage?days=<n>` | read | | `200` `{"at","device","history":[{"at","volumes":{"<mount point>":<percent used>},"temps":{"<disk>":<°C>}}]}`: what an `snmp-storage` monitor's last check read of its NAS (`device`, as in the [agent protocol](agent-protocol.md#discovery); `at` and `device` are `null` before the first check), and its samples in the last `n` days (default 1, most 35), at most 300 spread over them, oldest first |
 | `POST /api/v1/monitors` | admin | [monitor settings](#monitor-settings) | `201` monitor. `422` with the reason for a bad setting. |
-| `PUT /api/v1/monitors/{id}` | admin | monitor settings; `type` may be left out but not changed | `200` monitor |
+| `PUT /api/v1/monitors/{id}` | admin | monitor settings; `type` may be left out but not changed | `200` monitor. The monitor, its channels and its tags are saved together: `422` for a channel or tag that does not exist changes nothing |
 | `DELETE /api/v1/monitors/{id}` | admin | | `204`, with its heartbeats and stats |
 | `POST /api/v1/monitors/{id}/pause` | admin | | `200` monitor, paused |
 | `POST /api/v1/monitors/{id}/resume` | admin | | `200` monitor, checked at once |
@@ -508,7 +511,10 @@ monitor's `details`, as in `status.details`.
 | `beat` | a heartbeat | every check |
 | `monitors` | `{"id":<id>}` | a monitor was added, changed, paused, resumed or deleted |
 
-An idle stream gets a `: keepalive` comment every 25 seconds. A listener
+An idle stream gets a `: keepalive` comment every 25 seconds. At each one
+the session or API token is checked again, and the stream ends when it has
+ended (signed out, expired, disabled, revoked); it also ends when Eyrie
+stops. A listener
 that cannot keep up (64 events behind) misses events rather than slowing
 the others; the app reloads the list when it reconnects.
 
@@ -723,5 +729,6 @@ sending what is typed into it to another site.
 
 ## Timeouts
 
-Request headers must arrive within 10 seconds. On shutdown, requests in
-progress get 10 seconds to finish.
+Request headers must arrive within 10 seconds. On shutdown, event
+streams and agents' waits for jobs end at once, other requests in progress
+get 10 seconds to finish, and connections still busy after that are closed.

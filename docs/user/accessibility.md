@@ -224,8 +224,13 @@ With any choice but Typical, colour is never the only sign:
 ![Monochrome in Aurora: each status dot with its symbol, and heartbeat bars with down checks hatched, pending ones dotted and maintenance striped](../images/accessibility-aurora-dark.png)
 
 Public status pages keep their own colours, since their visitors are not
-signed in. Their status dots, heartbeat bars and charts are still read in
-words (see [Always on](#always-on)).
+signed in, and always show the symbol in each monitor's status dot. Their
+status dots, heartbeat bars and charts are still read in words (see
+[Always on](#always-on)),
+and each monitor's bar of days as its uptime and the number of days not
+fully up ("Uptime of the last 90 days: 99.95%. Not fully up on 2 days.").
+A day's bar is lower the less the monitor was up, so it does not rely on
+its colour.
 
 ## Text size
 

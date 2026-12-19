@@ -132,3 +132,50 @@ func TestDeleteTag(t *testing.T) {
 		}
 	})
 }
+
+// TestUpdateMonitorWith checks that a monitor, its channels and its tags
+// are saved together, or not at all.
+func TestUpdateMonitorWith(t *testing.T) {
+	eachDB(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		prod, _ := s.CreateTag(ctx, Tag{Name: "Prod", Color: "#000000"}, t0)
+		ch, _ := s.CreateChannel(ctx, newChannel("Ops"), false, t0)
+		m, _ := s.CreateMonitor(ctx, newMonitor("A", "http"), t0)
+		m.Name = "B"
+		got, err := s.UpdateMonitorWith(ctx, m, t0, &[]int64{ch.ID}, &[]MonitorTag{{TagID: prod.ID, Value: "eu"}})
+		if err != nil || got.Name != "B" {
+			t.Fatalf("%+v %v", got, err)
+		}
+		var bad *InvalidError
+		m.Name = "C"
+		for name, f := range map[string]func() error{
+			"no such channel": func() error {
+				_, err := s.UpdateMonitorWith(ctx, m, t0, &[]int64{999}, &[]MonitorTag{})
+				return err
+			},
+			"no such tag": func() error {
+				_, err := s.UpdateMonitorWith(ctx, m, t0, &[]int64{}, &[]MonitorTag{{TagID: 999}})
+				return err
+			},
+		} {
+			if err := f(); !errors.As(err, &bad) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		after, _ := s.MonitorByID(ctx, m.ID)
+		tags, _ := s.MonitorTags(ctx)
+		chans, err := s.MonitorChannels(ctx)
+		if after.Name != "B" || !slices.Equal(tags[m.ID], []MonitorTag{{prod.ID, "eu"}}) || !slices.Equal(chans[m.ID], []int64{ch.ID}) || err != nil {
+			t.Errorf("after a refused change: %q %v %v %v", after.Name, tags[m.ID], chans[m.ID], err)
+		}
+		// nil leaves the channels and tags as they are.
+		if _, err := s.UpdateMonitorWith(ctx, m, t0, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		tags, _ = s.MonitorTags(ctx)
+		chans, _ = s.MonitorChannels(ctx)
+		if len(tags[m.ID]) != 1 || len(chans[m.ID]) != 1 {
+			t.Errorf("nil changed them: %v %v", tags[m.ID], chans[m.ID])
+		}
+	})
+}

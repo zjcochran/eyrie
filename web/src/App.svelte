@@ -237,6 +237,9 @@
     {#if newsDone && user.role === 'admin'}<UpdatePopup />{/if}
     <div class="content">
       <main id="content" tabindex="-1" class:wide={inSettings} class:split={inMonitors}>
+        {#if live.lost}
+          <p class="notice error" role="status">Not live: the connection to Eyrie was lost, so what is shown may be out of date. Trying again…</p>
+        {/if}
         {#if inMonitors}
           <Monitors {route} admin={user.role === 'admin'} />
         {:else if page === 'discover' && user.role === 'admin'}

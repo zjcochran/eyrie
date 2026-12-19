@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import StatusDot from '../components/StatusDot.svelte';
   import TagChip from '../components/TagChip.svelte';
+  import { daysSummary } from '../lib/access.ts';
   import { type Incident, type PublicPage, message } from '../lib/api.ts';
   import { daysUntil, percent } from '../lib/format.ts';
   import { incidentLabels } from '../lib/incidents.ts';
@@ -112,7 +113,7 @@
           <div class="monitor">
             <div class="row line">
               <span class="name">
-                <StatusDot status={m.status === 'paused' ? 'unknown' : m.status} active={m.status !== 'paused'} />
+                <StatusDot status={m.status === 'paused' ? 'unknown' : m.status} active={m.status !== 'paused'} marked />
                 {m.name}
                 {#each m.tags ?? [] as t, k (k)}<TagChip name={t.name} color={t.color} value={t.value} />{/each}
               </span>
@@ -121,7 +122,7 @@
                 {percent(m.uptime['90d'])} over 90 days
               </span>
             </div>
-            <div class="days" role="img" aria-label="Uptime of the last 90 days">
+            <div class="days" role="img" aria-label={daysSummary(m.days, m.uptime['90d'])}>
               {#each m.days as d (d.date)}
                 <span class="day {dayClass(d.uptime)}" title="{d.date}: {d.uptime === null ? 'no data' : percent(d.uptime)}"></span>
               {/each}
@@ -201,8 +202,11 @@
   .figures {
     font-size: 0.85rem;
   }
+  /* A day's bar tells its uptime by its height as well as its colour: full
+     when up, lower when partly down, lowest when down, a line with no data. */
   .days {
     display: flex;
+    align-items: flex-end;
     gap: 1px;
     height: 1.6rem;
     margin-top: 0.35rem;
@@ -210,16 +214,20 @@
   .day {
     flex: 1;
     min-width: 1px;
+    height: 12%;
     border-radius: 1px;
     background: var(--border);
   }
   .day.up {
+    height: 100%;
     background: var(--up);
   }
   .day.part {
+    height: 65%;
     background: var(--pending);
   }
   .day.down {
+    height: 35%;
     background: var(--down);
   }
   .incident h3 {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -322,6 +323,59 @@ func TestBackupOlderSchema(t *testing.T) {
 		}
 		if len(after.Config["status_pages"]) != 0 || len(after.Config["monitors"]) != 1 {
 			t.Errorf("after: %d pages, %d monitors", len(after.Config["status_pages"]), len(after.Config["monitors"]))
+		}
+	})
+}
+
+// failAfter fails once n bytes were written.
+type failAfter struct{ n int }
+
+func (f *failAfter) Write(p []byte) (int, error) {
+	if f.n -= len(p); f.n < 0 {
+		return 0, errors.New("full")
+	}
+	return len(p), nil
+}
+
+// TestExportTo checks that the history written row by row is the history
+// Export returns, and that a write that fails ends the export.
+func TestExportTo(t *testing.T) {
+	eachDB(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		fill(t, s)
+		for _, since := range []time.Time{{}, time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)} {
+			want, err := s.Export(ctx, true, since)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var b bytes.Buffer
+			err = s.ExportTo(ctx, since, func(config map[string][]Row, history func(io.Writer) error) error {
+				if got := asJSON(t, Snapshot{Config: config}); got != asJSON(t, Snapshot{Config: want.Config}) {
+					t.Errorf("config: %s", got)
+				}
+				return history(&b)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string][]Row
+			if err := json.Unmarshal(b.Bytes(), &got); err != nil {
+				t.Fatalf("not JSON: %v: %s", err, b.String())
+			}
+			if g, w := asJSON(t, Snapshot{History: got}), asJSON(t, Snapshot{History: want.History}); g != w {
+				t.Errorf("history since %v:\n%s\nwant\n%s", since, g, w)
+			}
+			if len(got["heartbeats"]) == 0 {
+				t.Error("no heartbeats to compare")
+			}
+			for n := 0; n < b.Len(); n += 7 {
+				err := s.ExportTo(ctx, since, func(_ map[string][]Row, history func(io.Writer) error) error {
+					return history(&failAfter{n})
+				})
+				if err == nil {
+					t.Fatalf("no error with room for %d bytes", n)
+				}
+			}
 		}
 	})
 }

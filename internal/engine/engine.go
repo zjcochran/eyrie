@@ -22,8 +22,11 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zjcochran/eyrie/internal/check"
 	"github.com/zjcochran/eyrie/internal/maintenance"
@@ -36,6 +39,16 @@ const Workers = 64
 
 // flushEvery is how often heartbeats are written.
 const flushEvery = time.Second
+
+// reloadEvery is how long the engine waits before it reads the monitors
+// again after it could not (see Replace).
+const reloadEvery = 5 * time.Second
+
+// MaxMessage is the longest message of a heartbeat, in bytes.
+const MaxMessage = 2000
+
+// maxCertsSeen bounds the certificates whose warnings a monitor remembers.
+const maxCertsSeen = 16
 
 // Clock tells the time; tests replace it.
 type Clock interface {
@@ -104,7 +117,12 @@ type Engine struct {
 	flushes chan chan struct{} // the writer saves what it holds, then closes the channel
 	// epoch counts Replace calls; results of checks started before one are
 	// dropped.
-	epoch  int
+	epoch int
+	// reloadAt is when to read the monitors again, after a Replace that
+	// could not; zero: they are loaded.
+	reloadAt time.Time
+	// save writes heartbeats; nil: Store.Save. Tests replace it.
+	save   func(context.Context, []store.Record) error
 	mons   map[int64]*entry
 	groups map[int64]*groupEntry
 	sem    chan struct{}
@@ -149,6 +167,10 @@ type entry struct {
 	// certificate (0: none).
 	wantsCert    bool
 	certNotified int
+	// certSent is, by expiry time, the threshold last warned of for the
+	// other certificates the monitor has shown: a host that answers with
+	// several certificates is warned of each once.
+	certSent map[int64]int
 	// before is, in maintenance, the state the monitor had before it began.
 	before state.State
 }
@@ -215,6 +237,9 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 		if !e.maintNext.IsZero() && e.maintNext.Before(wake) {
 			wake = e.maintNext
+		}
+		if !e.reloadAt.IsZero() && e.reloadAt.Before(wake) {
+			wake = e.reloadAt
 		}
 		select {
 		case <-ctx.Done():
@@ -326,6 +351,11 @@ func (e *Engine) configure(en *entry, m store.Monitor) error {
 // every check that is due.
 func (e *Engine) runDue() {
 	now := e.Clock.Now()
+	if !e.reloadAt.IsZero() && !e.reloadAt.After(now) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		e.reload(ctx) //nolint:errcheck,gosec // logged, and tried again
+		cancel()
+	}
 	if !e.maintNext.IsZero() && !e.maintNext.After(now) {
 		e.evaluate()
 	}
@@ -350,18 +380,52 @@ func (e *Engine) runDue() {
 			if en.m.AgentID != 0 {
 				timeout += AgentGrace
 			}
-			go e.work(result{id: id, epoch: e.epoch, gen: en.gen, started: now}, en.checker, timeout)
+			// A check on an agent only waits for the agent's answer: it
+			// takes none of the workers, so an agent that stopped asking
+			// for its checks cannot hold up the checks Eyrie runs.
+			go e.work(result{id: id, epoch: e.epoch, gen: en.gen, started: now}, en.checker, timeout, en.m.Name, en.m.AgentID == 0)
 		}
 	}
 }
 
-func (e *Engine) work(r result, c check.Checker, timeout time.Duration) {
-	e.sem <- struct{}{}
-	defer func() { <-e.sem }()
+// work runs one check, on one of the workers when pooled, and hands its
+// result to the engine's loop.
+func (e *Engine) work(r result, c check.Checker, timeout time.Duration, name string, pooled bool) {
+	if pooled {
+		e.sem <- struct{}{}
+		defer func() { <-e.sem }()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	r.res = c.Check(ctx)
+	r.res = e.check(ctx, c, name)
 	e.results <- r
+}
+
+// check runs a check. One that panics has failed: it is logged, and the
+// other monitors go on.
+func (e *Engine) check(ctx context.Context, c check.Checker, name string) (res check.Result) {
+	defer func() {
+		if p := recover(); p != nil {
+			e.Log.Error("a check panicked", "monitor", name, "panic", p, "stack", string(debug.Stack()))
+			res = check.Result{Message: fmt.Sprintf("The check failed unexpectedly (panic: %v)", p), Latency: -1}
+		}
+	}()
+	return c.Check(ctx)
+}
+
+// cleanMessage makes a check's message text every database keeps: valid
+// UTF-8 without NUL bytes, at most MaxMessage bytes, cut between
+// characters.
+func cleanMessage(s string) string {
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "")
+	if len(s) <= MaxMessage {
+		return s
+	}
+	n := MaxMessage - len("…")
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
 }
 
 func (e *Engine) apply(r result) {
@@ -440,7 +504,15 @@ func usage(res check.Result) *store.Usage {
 // certificate starts the warnings again.
 func (e *Engine) checkCert(en *entry, expires time.Time) {
 	if !expires.Equal(en.status.CertExpires) {
-		en.certNotified = 0
+		// Another certificate: keep what was sent for the one before, and
+		// carry on from what was sent for this one, if it was seen.
+		if en.certSent == nil || len(en.certSent) >= maxCertsSeen {
+			en.certSent = map[int64]int{}
+		}
+		if !en.status.CertExpires.IsZero() {
+			en.certSent[en.status.CertExpires.UnixNano()] = en.certNotified
+		}
+		en.certNotified = en.certSent[expires.UnixNano()]
 	}
 	en.status.CertExpires = expires
 	if !en.wantsCert || e.CertDays == nil || e.OnCert == nil {
@@ -464,6 +536,7 @@ func (e *Engine) checkCert(en *entry, expires time.Time) {
 func (e *Engine) beat(en *entry, o state.Outcome, latency time.Duration, use *store.Usage, stor json.RawMessage, details []check.Fact,
 	value *float64) {
 	now := e.Clock.Now()
+	o.Message = cleanMessage(o.Message)
 	old := en.st
 	en.st = o.State
 	s := &en.status
@@ -529,15 +602,33 @@ func (e *Engine) writer(done chan<- struct{}) {
 	var batch []store.Record
 	tick := time.NewTicker(flushEvery)
 	defer tick.Stop()
+	save := e.save
+	if save == nil {
+		save = e.Store.Save
+	}
+	// A batch that could not be saved is kept and tried once more, with
+	// what came since, at the next flush; then it is dropped.
+	failed := false
 	flush := func() {
 		if len(batch) == 0 {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := e.Store.Save(ctx, batch); err != nil {
-			e.Log.Error("cannot save heartbeats", "count", len(batch), "err", err)
+		err := save(ctx, batch)
+		var skipped *store.SkippedError
+		switch {
+		case errors.As(err, &skipped):
+			// The others are saved; these cannot be.
+			e.Log.Error("cannot save heartbeats: some are dropped", "count", skipped.Count, "err", skipped.Err)
+		case err != nil && !failed:
+			e.Log.Warn("cannot save heartbeats; trying once more", "count", len(batch), "err", err)
+			failed = true
+			return
+		case err != nil:
+			e.Log.Error("cannot save heartbeats: they are dropped", "count", len(batch), "err", err)
 		}
+		failed = false
 		batch = batch[:0]
 	}
 	for {
@@ -545,6 +636,7 @@ func (e *Engine) writer(done chan<- struct{}) {
 		case r, ok := <-e.writes:
 			if !ok {
 				flush()
+				flush() // once more, if that failed
 				return
 			}
 			batch = append(batch, r)
@@ -565,6 +657,7 @@ func (e *Engine) writer(done chan<- struct{}) {
 				}
 			}
 			flush()
+			flush() // once more, if that failed
 			close(done)
 		}
 	}
@@ -631,15 +724,38 @@ func (e *Engine) Replace(ctx context.Context, swap func(context.Context) error) 
 		done := make(chan struct{})
 		e.flushes <- done
 		<-done
+		// Once begun, it is finished whatever becomes of the request that
+		// asked for it: a restore takes longer than some proxies wait, and
+		// stopping halfway would leave no monitors running.
+		ctx := context.WithoutCancel(ctx)
 		err := swap(ctx)
-		e.mu.Lock()
-		e.snap = map[int64]Status{}
-		e.mu.Unlock()
-		if lerr := e.load(ctx); err == nil {
+		if lerr := e.reload(ctx); err == nil {
 			err = lerr
 		}
 		return err
 	})
+}
+
+// reload reads every monitor again, in place of those running. When it
+// cannot, nothing runs, so it is logged and tried again every reloadEvery
+// until it works.
+func (e *Engine) reload(ctx context.Context) error {
+	e.mons = map[int64]*entry{}
+	e.mu.Lock()
+	e.snap = map[int64]Status{}
+	e.mu.Unlock()
+	err := e.load(ctx)
+	if err != nil {
+		e.mons = map[int64]*entry{} // not half of them
+		if e.groups == nil {
+			e.groups = map[int64]*groupEntry{}
+		}
+		e.reloadAt = e.Clock.Now().Add(reloadEvery)
+		e.Log.Error("cannot load the monitors: none is checked until this works; trying again soon", "err", err)
+		return err
+	}
+	e.reloadAt = time.Time{}
+	return nil
 }
 
 // Upsert starts running a new monitor, or applies a monitor's new

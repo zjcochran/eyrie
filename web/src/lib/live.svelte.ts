@@ -2,20 +2,28 @@
 // The monitors, their groups and latest heartbeats, kept up to date by the
 // server's event stream (/api/v1/events).
 import type { Beat, Group, Monitor, Status } from './api.ts';
-import { api } from './session.svelte.ts';
+import { retryDelay } from './reconnect.ts';
+import { api, refresh } from './session.svelte.ts';
 
 /** How many recent heartbeats each monitor keeps for its bar. */
 export const recent = 50;
 
-export const live = $state<{ monitors: Monitor[]; groups: Group[]; loaded: boolean; error: string }>({
+// lost is set while the event stream is down: what is shown may be out of date.
+export const live = $state<{ monitors: Monitor[]; groups: Group[]; loaded: boolean; error: string; lost: boolean }>({
   monitors: [],
   groups: [],
   loaded: false,
   error: '',
+  lost: false,
 });
 
 const listeners = new Set<(b: Beat, before: Status | null) => void>();
 let source: EventSource | null = null;
+// Whether the stream is wanted (signed in), the failures in a row, and the
+// wait before the next try.
+let wanted = false;
+let failures = 0;
+let retry: ReturnType<typeof setTimeout> | undefined;
 
 /** Loads every monitor with its recent heartbeats, and every group. */
 export async function loadMonitors() {
@@ -30,22 +38,49 @@ export async function loadMonitors() {
   live.loaded = true;
 }
 
-/** Starts listening to the server's events; the browser reconnects by itself. */
+/** Starts listening to the server's events, and keeps listening until disconnect. */
 export function connect() {
-  if (source) return;
-  source = new EventSource('/api/v1/events');
-  source.addEventListener('beat', (e) => apply(JSON.parse((e as MessageEvent).data) as Beat));
-  source.addEventListener('monitors', () => loadMonitors());
+  if (wanted) return;
+  wanted = true;
+  listen();
+}
+
+function listen() {
+  const s = new EventSource('/api/v1/events');
+  source = s;
+  s.addEventListener('beat', (e) => apply(JSON.parse((e as MessageEvent).data) as Beat));
+  s.addEventListener('monitors', () => loadMonitors());
   // After a lost connection, catch up on what was missed.
-  source.addEventListener('open', () => {
+  s.addEventListener('open', () => {
+    failures = 0;
+    live.lost = false;
     if (live.loaded) loadMonitors();
+  });
+  s.addEventListener('error', () => {
+    if (source !== s) return;
+    live.lost = true;
+    // The browser reconnects by itself after a dropped connection, but gives
+    // up after an answer that is not the stream: signed out, or a proxy's
+    // error page while Eyrie restarts. Then the session is asked for again
+    // (signed out: the sign-in page follows) and the stream tried again,
+    // waiting longer each time.
+    if (s.readyState !== EventSource.CLOSED) return;
+    source = null;
+    void refresh();
+    retry = setTimeout(() => {
+      if (wanted && !source) listen();
+    }, retryDelay(failures++));
   });
 }
 
 /** Stops listening, when signing out. */
 export function disconnect() {
+  wanted = false;
+  clearTimeout(retry);
+  failures = 0;
   source?.close();
   source = null;
+  live.lost = false;
   live.monitors = [];
   live.groups = [];
   live.loaded = false;

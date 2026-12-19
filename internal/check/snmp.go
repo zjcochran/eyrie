@@ -667,8 +667,12 @@ func (c *snmpSession) send(ctx context.Context, conn net.Conn, u usm, tag byte, 
 		if err != nil || m.msgID != msgID {
 			return false
 		}
-		out.usm = m.usm
-		out.pdu, why = sec.read(b, m)
+		pdu, err := sec.read(b, m)
+		// Only a report, or the response to this request, is an answer.
+		if err == nil && pdu.tag != pduReport && (pdu.tag != pduResponse || pdu.reqID != reqID) {
+			return false
+		}
+		out.usm, out.pdu, why = m.usm, pdu, err
 		return true
 	})
 	if err == nil {
@@ -687,13 +691,16 @@ type v3security struct {
 	priv    privacy
 }
 
-// read checks and decrypts an answer, and reads its PDU.
+// read checks and decrypts an answer, and reads its PDU. Only a report
+// may be less secure than the request was: agents report what is wrong
+// with a request they cannot authenticate without signing it.
 func (sec v3security) read(b []byte, m v3msg) (pduAnswer, error) {
 	data := m.scoped
-	if m.flags&0x01 != 0 && sec.authKey != nil && !signedOK(sec.hash, sec.authKey, b, m.authOff) {
+	signed, sealed := m.flags&0x01 != 0, m.flags&0x02 != 0
+	if signed && sec.authKey != nil && !signedOK(sec.hash, sec.authKey, b, m.authOff) {
 		return pduAnswer{}, errors.New("the answer's authentication is wrong: are the passwords right?")
 	}
-	if m.flags&0x02 != 0 && sec.priv.key != nil {
+	if sealed && sec.priv.key != nil {
 		enc, _, err := berExpect(data, berOctets)
 		if err == nil {
 			data, err = sec.priv.decrypt(enc, m.usm.privParams, m.usm.boots, m.usm.time)
@@ -715,6 +722,9 @@ func (sec v3security) read(b []byte, m v3msg) (pduAnswer, error) {
 	}
 	if err != nil {
 		return a, errors.New("the answer cannot be read: are the privacy settings right?")
+	}
+	if a.tag != pduReport && ((sec.authKey != nil && !signed) || (sec.priv.key != nil && !sealed)) {
+		return pduAnswer{}, errors.New("the answer is not secured as the request was")
 	}
 	return a, nil
 }

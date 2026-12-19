@@ -43,10 +43,14 @@ the restore's transaction. Complete setup right after the first start.
   as `$argon2id$v=19$m=65536,t=3,p=2$<salt>$<key>`.
 - Checked with the parameters stored in the hash, so they can be raised
   later, and compared in constant time.
-- A sign-in for an unknown username is checked against a dummy hash, so it
-  takes as long as a real one and does not reveal which usernames exist. A
+- A sign-in for an unknown username, or for an account without a password
+  (single sign-on only), is checked against a dummy hash, so it takes as
+  long as a real one and does not reveal which usernames exist. A
   wrong password, an unknown user and a disabled account get the same
   answer.
+- At most 4 passwords are hashed at once (each takes 64 MiB); further
+  sign-ins wait their turn, so many sent together cannot use up the host's
+  memory.
 - Usernames are unique ignoring case.
 
 ## Two-factor sign-in
@@ -64,9 +68,10 @@ Optional for each account with a password (`internal/totp`, RFC 6238):
   the `eyrie_2fa` cookie (path `/api/v1/login/code`, `HttpOnly`,
   `SameSite=Strict`) points to a pending sign-in kept in memory for 5
   minutes, which allows 5 codes. Wrong codes count toward the sign-in rate
-  limit. The sign-in time is recorded only when the code is right.
+  limit, and only a right code clears them: the right password alone does
+  not. The sign-in time is recorded only when the code is right.
 - Setting it up, making new recovery codes and turning it off need the
-  current password. During setup the secret travels to the browser and back
+  current password; wrong ones count toward the sign-in rate limit. During setup the secret travels to the browser and back
   sealed, so it is stored only after a right code.
 - It is not offered to accounts linked to single sign-on, and linking turns
   it off: those accounts use the provider's second factor. It is not offered
@@ -76,11 +81,13 @@ Optional for each account with a password (`internal/totp`, RFC 6238):
 
 ## Sign-in rate limit
 
-In memory, per process (cleared on restart). A failed password or code
+In memory, per process (cleared on restart). A failed password or code,
+and a wrong current password given to confirm a change in the account,
 counts against two keys, `ip:<client address>` and
 `user:<lower-cased username>`. A sign-in is refused with `429` while either
-key has 5 or more failures in the last 15 minutes (a sliding window). A
-successful sign-in clears both keys.
+key has 5 or more failures in the last 15 minutes (a sliding window), and
+so is a change that needs the current password. A successful sign-in
+clears both keys: with two-factor sign-in, only once the code is right.
 
 ## Sessions
 
@@ -94,6 +101,8 @@ successful sign-in clears both keys.
   user; a change gives the browser that made it a new one), disabling or
   deleting the user, and expiry. Expired sessions are deleted daily. A
   disabled user's session is refused even before it is deleted.
+- An open event stream is checked again every 25 seconds and ends once its
+  session (or API token) has.
 
 ## CSRF and cross-origin requests
 
@@ -253,6 +262,11 @@ proxy saw.
 - Authorization code flow with **PKCE S256**. Each sign-in has a random
   `state` and `nonce` (24 bytes each) and a verifier, kept in memory for 10
   minutes and usable once; a restart drops sign-ins in progress.
+- A sign-in finishes only in the browser that started it: starting sets a
+  random 256-bit token in the `eyrie_sso` cookie (path `/auth/oidc`,
+  `HttpOnly`, `SameSite=Lax`, 10 minutes), whose SHA-256 is kept with the
+  `state`, and the callback is refused without it. A callback link made in
+  one browser therefore signs nobody in from another.
 - The ID token is checked by go-oidc: the signature against the provider's
   keys (JWKS), `iss` equal to the issuer, `aud` containing the client ID,
   and expiry. Eyrie then checks the `nonce`.
@@ -268,8 +282,9 @@ proxy saw.
   user gets a separate account at most.
 - The allowed and admin groups are compared with the `groups` claim
   ignoring case, from the ID token or, when it has none, from userinfo.
-- Linking needs a session when it starts, and the callback checks that the
-  same user is still signed in.
+- Linking starts with a `POST` that needs a session and its CSRF token, not
+  with a link, since it changes the account (and turns two-factor sign-in
+  off); the callback checks that the same user is still signed in.
 - "SSO only" can be saved only by an admin whose own account is linked.
   `EYRIE_LOCAL_LOGIN=force` overrides it from the environment.
 - Profile pictures come from the verified ID token's `picture` claim, which
@@ -324,7 +339,12 @@ to the server URL the admin set. See [what is sent](../user/alert-analysis.md#wh
   but for the model name, which may not start with `-` or contain spaces,
   with no tools, MCP servers or slash commands, in a new empty folder, and
   is killed at the timeout. Its sign-in, `CLAUDE_CODE_OAUTH_TOKEN`, is
-  read only by Claude Code.
+  read only by Claude Code. Of Eyrie's environment it gets only that
+  variable, `HOME`, `PATH`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL`, `LANG`,
+  `LC_ALL`, `TZ`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`,
+  `NO_PROXY`, `ALL_PROXY`, in either case) and the certificate authority
+  ones (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`): not
+  `EYRIE_SECRET_KEY`, the database's address or anything else.
 - Only admins set the server URL, which must be `http` or `https` without
   a user, query or fragment. Without `https`, the monitor's data crosses
   the network in clear.
@@ -397,9 +417,11 @@ reverse proxy.
 ## Logging
 
 The log has usernames and client addresses for every sign-in, failed or
-not, and every sign-out, the groups a provider sent at each single sign-on
+not, every wrong current password, and every sign-out, the groups a provider sent at each single sign-on
 sign-in, and a line for every account change (who did it). It never has
-passwords, codes, session or CSRF tokens, API tokens or secrets.
+passwords, codes, session or CSRF tokens, API tokens or secrets. A failed request is logged by its route,
+such as `GET /api/push/{token}`, not its path, and its error is sent only
+to a signed-in user.
 
 At the default level, `info`, Eyrie logs its start and stop, sign-ins and
 sign-outs, every change made in the app (monitors, tags, groups, status

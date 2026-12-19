@@ -140,6 +140,7 @@ func (c *grpcChecker) Check(ctx context.Context) Result {
 	for k, v := range g.Metadata {
 		req.Header.Set(k, v)
 	}
+	hostHeader(req)
 	req.Header.Set("Content-Type", "application/grpc")
 	req.Header.Set("TE", "trailers")
 	req.Header.Set("User-Agent", c.env.UserAgent)
@@ -170,7 +171,7 @@ func (c *grpcChecker) Check(ctx context.Context) Result {
 	r.Details = append([]Fact{{"Method", c.g.Service + "/" + c.g.Method}}, tlsDetails(resp.TLS)...)
 	if code, text := grpcStatus(resp); code != 0 {
 		name := strconv.Itoa(code)
-		if code < len(grpcCodes) {
+		if code > 0 && code < len(grpcCodes) {
 			name = grpcCodes[code]
 		}
 		r.Message = strings.TrimSuffix(name+": "+text, ": ")

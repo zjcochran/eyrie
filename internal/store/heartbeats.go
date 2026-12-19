@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"math"
 	"time"
 )
@@ -111,11 +112,29 @@ func fromLatency(us int64) time.Duration {
 	return time.Duration(us) * time.Microsecond
 }
 
+// SkippedError is returned by Save when it saved the records but for
+// some, which the database refused: saving them again would not help.
+type SkippedError struct {
+	Count int   // how many records were left out
+	Err   error // why the first of them was
+}
+
+func (e *SkippedError) Error() string {
+	return fmt.Sprintf("%d heartbeats were not saved: %v", e.Count, e.Err)
+}
+
+func (e *SkippedError) Unwrap() error { return e.Err }
+
 // Save writes heartbeats and states in one transaction, and adds each beat
 // to the hourly and daily stats. Pending checks count as up in the stats:
 // a monitor is not down until its retries run out. Checks during
 // maintenance are left out of the stats. Beats of monitors that were
 // deleted meanwhile are skipped.
+//
+// Each record is written inside a savepoint: one the database refuses
+// (text it cannot keep, a monitor deleted at that moment) is left out and
+// the others are saved; Save then returns a *SkippedError. Any other error
+// means nothing was saved.
 func (s *Store) Save(ctx context.Context, recs []Record) error {
 	if len(recs) == 0 {
 		return nil
@@ -125,15 +144,24 @@ func (s *Store) Save(ctx context.Context, recs []Record) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+	var skipped *SkippedError
 	for _, r := range recs {
-		var exists bool
-		if err := tx.QueryRowContext(ctx, s.q(`SELECT EXISTS (SELECT 1 FROM monitors WHERE id = ?)`), r.Beat.MonitorID).Scan(&exists); err != nil {
+		if _, err := tx.ExecContext(ctx, `SAVEPOINT eyrie_record`); err != nil {
 			return err
 		}
-		if !exists {
-			continue
+		err := s.saveIfThere(ctx, tx, r)
+		if err != nil {
+			// When the savepoint cannot be gone back to, the transaction
+			// or the connection is lost: nothing is saved.
+			if _, rerr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT eyrie_record`); rerr != nil {
+				return err
+			}
+			if skipped == nil {
+				skipped = &SkippedError{Err: err}
+			}
+			skipped.Count++
 		}
-		if err := s.saveOne(ctx, tx, r); err != nil {
+		if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT eyrie_record`); err != nil {
 			return err
 		}
 	}
@@ -147,7 +175,22 @@ func (s *Store) Save(ctx context.Context, recs []Record) error {
 		}
 	}
 	s.cache.saved(oldest)
+	if skipped != nil {
+		return skipped
+	}
 	return nil
+}
+
+// saveIfThere saves a record, unless its monitor was deleted.
+func (s *Store) saveIfThere(ctx context.Context, tx *sql.Tx, r Record) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, s.q(`SELECT EXISTS (SELECT 1 FROM monitors WHERE id = ?)`), r.Beat.MonitorID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	return s.saveOne(ctx, tx, r)
 }
 
 func (s *Store) saveOne(ctx context.Context, tx *sql.Tx, r Record) error {

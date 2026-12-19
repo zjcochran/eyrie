@@ -105,6 +105,10 @@ func cli(args []string, getenv func(string) string, stdin io.Reader, stdout, std
 	return 0
 }
 
+// shutdownWait is how long requests in progress get to finish when the
+// server stops; after it, their connections are closed.
+var shutdownWait = 10 * time.Second
+
 // serve runs the server until ctx is cancelled. ready, when set, is called
 // with the address once the server listens.
 func serve(ctx context.Context, getenv func(string) string, stderr io.Writer, ready func(addr string)) error {
@@ -168,6 +172,9 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer, re
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
+	// The event streams and the agents' waits for jobs never end by
+	// themselves: Shutdown ends them, instead of waiting for them.
+	srv.RegisterOnShutdown(apiSrv.Stop)
 	go apiSrv.RunUptime(ctx)
 	// Plain TCP: Go listens with MPTCP by default on Linux, and
 	// CVE-2026-98432 is reported to be exploitable through MPTCP listeners.
@@ -199,9 +206,16 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer, re
 		return err
 	case <-ctx.Done():
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	sctx, cancel := context.WithTimeout(context.Background(), shutdownWait)
 	defer cancel()
-	if err := srv.Shutdown(sctx); err != nil {
+	if err := srv.Shutdown(sctx); errors.Is(err, context.DeadlineExceeded) {
+		// Requests still running are cut off: stopping late or with an
+		// error would not finish them either.
+		log.Warn("requests were still running after the wait: closing their connections", "wait", shutdownWait)
+		if err := srv.Close(); err != nil {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	if err := <-done; !errors.Is(err, http.ErrServerClosed) {

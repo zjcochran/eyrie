@@ -84,6 +84,7 @@ func (c *smtpChecker) talk(ctx context.Context) (Result, error) {
 		return r, errors.New(dialError(err))
 	}
 	defer conn.Close()
+	conn = &limitConn{Conn: conn, left: maxTalk}
 	conn.SetDeadline(deadline(ctx))                                         //nolint:errcheck,gosec // a failure shows as a timeout
 	stop := context.AfterFunc(ctx, func() { conn.SetDeadline(time.Now()) }) //nolint:errcheck,gosec // a failure shows as a timeout
 	defer stop()

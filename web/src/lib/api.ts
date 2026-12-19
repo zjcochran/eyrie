@@ -730,6 +730,7 @@ export class Client {
   uploadPicture = (file: Blob) => this.request<User>('PUT', '/api/v1/account/picture', file);
   removePicture = () => this.request<User>('DELETE', '/api/v1/account/picture');
   useSSOPicture = () => this.request<User>('POST', '/api/v1/account/picture/sso');
+  linkSSO = () => this.request<{ url: string }>('POST', '/api/v1/account/sso');
   unlinkSSO = () => this.request<void>('DELETE', '/api/v1/account/sso');
 
   users = () => this.request<User[]>('GET', '/api/v1/users');

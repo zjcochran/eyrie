@@ -110,7 +110,8 @@ The agent lists its platform's workloads and posts a report at start,
 every **30 seconds**, and 2 seconds after Docker reports a container or
 service event (`create`, `start`, `die`, `stop`, `kill`, `pause`,
 `unpause`, `health_status`, `rename`, `destroy`, `update`, `remove`). When
-listing fails it posts the error instead of workloads. A successful report
+listing fails, or takes more than 20 seconds, it posts the error instead
+of workloads. A successful report
 touches `heartbeat` in its folder, which `eyrie healthcheck` reads. Eyrie
 refusing it makes it wait 5 minutes.
 
@@ -146,7 +147,8 @@ schedules it like any other; when a check is due, its checker
    with the same code as Eyrie (`check.Parse`): its own network, its
    `DOCKER_HOST` as the default of Docker container monitors, and its
    platform's workloads for the workload types. Each result is posted to
-   `results` as soon as the check ends.
+   `results` as soon as the check ends. A check that panics is logged
+   and fails with `The agent's check panicked: …`; the agent goes on.
 5. Eyrie waits for the result up to the monitor's timeout plus **20
    seconds**. A result in time is the check's result, recorded as if Eyrie
    had checked; otherwise the check fails: `The agent edge did not fetch
@@ -202,7 +204,10 @@ reporting`, and checks the monitors that run on them, which go down. The next re
 If the agent stops between steps 3 and 4, it finds `key.next` at its next
 start and posts the same rotation again, signed with the old key, which
 Eyrie still accepts as `previous_key`; Eyrie answers `204` because the new
-key is already current. A rotation signed with the previous key to any
+key is already current. The same happens when the answer of step 3 is
+lost or step 4 fails: while `key.next` exists, the hourly check sends that
+key again rather than making another. Only a `400` for it removes
+`key.next`, and the next check makes a new key. A rotation signed with the previous key to any
 other key is refused, so a stolen old key cannot rotate the agent away.
 
 ## Platforms

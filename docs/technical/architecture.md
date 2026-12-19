@@ -19,9 +19,9 @@ app, and runs the monitor engine. It runs as a single instance.
 | `internal/agent` | `eyrie agent`: enrolls, then runs the checks Eyrie hands it (with `internal/check`, on its own network) and sends their results, reports its platform's workloads every 30 seconds and on Docker events, and rotates its key. |
 | `internal/agents` | Eyrie's side of its agents: adding and enrolling them, checking their signatures, keeping their reports in memory and the store, noticing silent ones, and queueing the checks of monitors that run on an agent until it fetches them, then handing their results to the engine (`engine.Agents`). |
 | `internal/engine` | Runs the monitors, below. |
-| `internal/notify` | Notification channels (ntfy, Gotify, Pushover, Telegram, Discord, email, signed webhooks), the messages for status changes and certificate warnings, and a background queue with retries. See [Notifications](../user/notifications.md). |
+| `internal/notify` | Notification channels (ntfy, Gotify, Pushover, Telegram, Discord, email, signed webhooks), the messages for status changes and certificate warnings, and a background queue with retries, in order for each channel, each on a goroutine of its own. See [Notifications](../user/notifications.md). |
 | `internal/analysis` | Alert analysis: builds the prompt from a monitor, its safe settings (`check.Describe`) and recent checks, and asks Claude through the Messages API with an API key, Claude through Claude Code (which `ClaudeCode` downloads from Anthropic and keeps current when `EYRIE_CLAUDE_CODE` is true), or a model on an OpenAI-compatible server through `/chat/completions`. See [Alert analysis](../user/alert-analysis.md). |
-| `internal/backup` | Backup files: the store's snapshot with its secrets opened, gzipped and encrypted with a passphrase (argon2id, AES-256-GCM); reading them back with the secrets sealed with this instance's key; the daily scheduled backups and their folder. A restore runs inside `Engine.Replace`, which stops the checks, saves the heartbeats already made, and loads every monitor again afterwards. |
+| `internal/backup` | Backup files: the store's snapshot with its secrets opened, gzipped and encrypted with a passphrase (argon2id, AES-256-GCM); reading them back with the secrets sealed with this instance's key; the daily scheduled backups and their folder. A restore runs inside `Engine.Replace`, which stops the checks, saves the heartbeats already made, and loads every monitor again afterwards. Once begun it is finished, even when the request that asked for it goes away; when the monitors cannot be loaded again, that is logged at error level and tried again every 5 seconds. Encoding refuses a backup larger than a restore reads (a file of 128 MB, 1 GiB of data). History goes from the database into the compressed backup row by row (`store.ExportTo`), so making a backup holds the compressed file in memory, at most 96 MB, never the rows; the read of the database ends before the file is encrypted and written. |
 | `internal/badge` | Draws status badges as SVG, with text widths estimated from Verdana 11 px, so no font is needed. |
 | `internal/totp` | Time-based one-time passwords (RFC 6238) for two-factor sign-in. |
 | `internal/sso` | OpenID Connect sign-in: discovery, the authorization code flow with PKCE, ID-token checks, group rules. `internal/sso/ssotest` is a fake provider for tests. |
@@ -56,14 +56,24 @@ Node.js is never installed on a developer's machine. It runs only:
   commands (add or change, remove, check now, push, set a manual status).
 - It wakes when the earliest check is due, at most a minute apart, and
   starts every due check on a worker; at most 64 checks run at once, and a
-  check never overlaps itself. Each check gets the monitor's timeout.
+  check never overlaps itself. Each check gets the monitor's timeout. A
+  check that runs on an agent only waits for the agent's answer and takes
+  none of the 64 workers, so an agent that stopped asking for its checks
+  does not hold up Eyrie's own. A check that panics is a failed check
+  (`The check failed unexpectedly (panic: …)`), logged at error level with
+  its monitor (`a check panicked`).
 - The next check starts one interval (the retry interval while pending)
   after the last one started. After a restart, a monitor's first check comes
   at a fixed offset into its interval, derived from its ID, so they do not
   all start at once; a push monitor gets one interval for its first push.
 - Results go through `internal/state`; each one is a heartbeat, queued for
   a writer goroutine that saves them in batches about once a second, sent
-  to the event stream, and logged when the status changed. Outcomes worth a
+  to the event stream, and logged when the status changed. A heartbeat's
+  message is made valid UTF-8 without NUL bytes, of at most 2000 bytes,
+  before anything else sees it. Each record of a batch is saved inside a
+  savepoint: one the database refuses is left out and logged, and the rest
+  are saved. A batch that cannot be saved at all is tried once more at the
+  next write, then dropped and logged. Outcomes worth a
   notification go to `internal/notify`'s queue, as do certificate warnings,
   which the engine decides from each HTTPS result and the warning days. A
   down alert is queued at once; when alert analysis is on, a goroutine then
@@ -112,7 +122,8 @@ Node.js is never installed on a developer's machine. It runs only:
    monitor and its last state, and logs `eyrie started` with the version,
    address and database.
 
-On SIGINT or SIGTERM it stops accepting connections, waits up to 10 seconds
-for requests in progress, stops the engine (which saves the heartbeats still
+On SIGINT or SIGTERM it stops accepting connections, ends the event streams
+and the agents' waits for jobs, waits up to 10 seconds for other requests in
+progress (closing the connections still busy after that), stops the engine (which saves the heartbeats still
 queued; checks in progress are dropped), closes the database and logs
 `eyrie stopped`.

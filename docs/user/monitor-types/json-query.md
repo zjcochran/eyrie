@@ -58,8 +58,9 @@ optional `$` or `$.` in front. For the example above:
 - Strings are compared as they are; other values as JSON (`true`, `null`,
   `3`, `{"a":1}`).
 - `==`, `!=`, `<`, `<=`, `>`, `>=` compare as numbers when both sides are
-  numbers, otherwise as text; `contains` looks for the expected text in
-  the value.
+  numbers, otherwise as text; `NaN` and infinity are neither above nor
+  below a number, so they pass only `==` and `!=`;
+  `contains` looks for the expected text in the value.
 
 Uptime Kuma uses JSONata here; Eyrie's paths are the common subset, without
 JSONata's functions and filters.

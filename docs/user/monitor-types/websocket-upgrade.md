@@ -28,7 +28,7 @@ over WebSockets.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | URL | | `ws://` or `wss://` |
-| Headers | | One per line, `Name: value` |
+| Headers | | One per line, `Name: value`. A `Host` header sets the host the request names. |
 | Subprotocol | | Sent as `Sec-WebSocket-Protocol` |
 | Ignore TLS certificate errors | off | As for HTTP(S) |
 | Do not check the Sec-WebSocket-Accept answer | off | For proxies that get it wrong |

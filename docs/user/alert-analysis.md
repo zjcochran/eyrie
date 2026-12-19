@@ -69,7 +69,8 @@ about 300 MB, kept in `<data folder>/claude-code/<version>/claude`, so a
 restart does not download it again. Eyrie starts without waiting for it;
 the settings page shows when it is ready. Every day Eyrie checks for a
 new stable release and replaces the old one; after a failed download it
-tries again every hour, and a working older version stays in use. Claude
+tries again every hour, and a working older version stays in use. A
+download that has not finished after 30 minutes counts as failed. Claude
 Code does not update itself, and keeps its own settings in
 `<data folder>/claude-code/config`.
 

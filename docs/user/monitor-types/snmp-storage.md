@@ -85,9 +85,11 @@ The monitor's page shows the NAS instead of response times:
   marked, and what is used, free and the total, and inode use where
   known. An admin can ignore a volume's space from here (**Ignore its
   space**, which adds it to **Ignore space on** and checks again) and
-  alert on it again. Mount points with the same size and free space are
-  one filesystem mounted again (a NAS's shares for its containers), shown
-  once by the shortest path.
+  alert on it again. Mount points with the same size and free space on
+  the same device (or, where the NAS does not name the device, one inside
+  the other) are one filesystem mounted again (a NAS's shares for its
+  containers), shown once by the shortest path; a mount point named in
+  **Volumes** always shows.
 - **Disks**: each disk's health and temperature, by name (Disk 2 before
   Disk 10).
 - **Health**: each volume or pool by name, the system and each command,

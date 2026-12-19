@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/zjcochran/eyrie/internal/agentauth"
@@ -82,8 +83,14 @@ type Server struct {
 	codes        *pendingCodes
 	sso          *sso.Client
 	hub          *hub
-	uptime       uptimeWorker
-	uptimeEvery  time.Duration // in place of the setting, for tests
+	// keepalive is how often an idle event stream gets a comment, and is
+	// checked for a session or token that ended.
+	keepalive time.Duration
+	// stopping is closed by Stop: event streams and agents' waits end.
+	stopping    chan struct{}
+	stopOnce    sync.Once
+	uptime      uptimeWorker
+	uptimeEvery time.Duration // in place of the setting, for tests
 }
 
 // Handler returns the routes, wrapped in cross-origin protection and the
@@ -114,6 +121,10 @@ func (s *Server) Handler() http.Handler {
 	s.codes = &pendingCodes{m: map[string]*pendingCode{}}
 	s.sso = sso.New(s.Log)
 	s.hub = newHub()
+	s.stopping = make(chan struct{})
+	if s.keepalive == 0 {
+		s.keepalive = keepalive
+	}
 	if s.HTTP == nil {
 		s.HTTP = http.DefaultClient
 	}
@@ -144,6 +155,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/account/picture", s.user(s.uploadPicture))
 	mux.Handle("DELETE /api/v1/account/picture", s.user(s.removePicture))
 	mux.Handle("POST /api/v1/account/picture/sso", s.user(s.useSSOPicture))
+	mux.Handle("POST /api/v1/account/sso", s.user(s.linkSSO))
 	mux.Handle("DELETE /api/v1/account/sso", s.user(s.unlinkSSO))
 	mux.Handle("GET /api/v1/users/{id}/picture", s.user(s.userPicture))
 
@@ -276,6 +288,11 @@ func (s *Server) Handler() http.Handler {
 	return s.logRequests(securityHeaders(cop.Handler(mux)))
 }
 
+// Stop ends the requests that otherwise stay open, the event streams and
+// the agents' waits for jobs, so that the web server can shut down. Call it
+// after Handler; http.Server.RegisterOnShutdown takes it.
+func (s *Server) Stop() { s.stopOnce.Do(func() { close(s.stopping) }) }
+
 // logRequests logs every request at the debug level: the method, the
 // route's pattern (not the path, which can hold a push token), the
 // status and how long it took.
@@ -396,11 +413,17 @@ func invalid(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, errorBody{msg})
 }
 
-// fail logs an unexpected error and answers 500.
+// fail logs an unexpected error and answers 500. The log has the route's
+// pattern, not the path, which can hold a push token. Only a signed-in
+// user is told what failed: the error can name files, hosts or queries.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, context.Canceled) {
 		return
 	}
-	s.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
-	writeJSON(w, http.StatusInternalServerError, errorBody{"Something went wrong: " + err.Error()})
+	s.Log.Error("request failed", "method", r.Method, "route", r.Pattern, "err", err)
+	msg := "Something went wrong."
+	if sessionFrom(r) != nil {
+		msg = "Something went wrong: " + err.Error()
+	}
+	writeJSON(w, http.StatusInternalServerError, errorBody{msg})
 }

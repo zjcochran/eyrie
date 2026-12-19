@@ -107,6 +107,7 @@ With every page's outages of the last 30 days, its uptime by day and its status 
 | `1.3.6.1.2.1.2.2.1.8.9: no such instance` (or `no such object`; version 1: `The agent answered noSuchName`) | The device does not have that OID. Check it with `snmpwalk`; an interface's index can differ from its number on the front panel. |
 | `Wrong authentication password or protocol`, or `The answer's authentication is wrong: are the passwords right?` | Version 3: the authentication protocol or password differs from the device's. |
 | `Wrong privacy password or protocol`, or `The answer cannot be read: are the privacy settings right?` | Version 3: the privacy protocol or password differs. |
+| `The answer is not secured as the request was` | Version 3: the device answered a signed request without signing it (or an encrypted one without encrypting it), so the answer is not trusted. Check the user's security level on the device. |
 | `The agent does not know this user` | Version 3: the user does not exist on the device, or has another name. |
 | `The agent does not support this security level` | Version 3: the user is set up for another level, such as authentication without privacy. Match **Authentication** and **Privacy** to it. |
 | `No answer to SNMPv3 discovery` | The device does not answer version 3: it may have only 1 and 2c on, or ignore Eyrie's address. |

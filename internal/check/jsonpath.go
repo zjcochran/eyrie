@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -33,12 +34,12 @@ func parsePath(p string) ([]pathStep, error) {
 	for p != "" {
 		switch {
 		case strings.HasPrefix(p, `["`):
-			end := strings.Index(p, `"]`)
+			end := strings.Index(p[2:], `"]`)
 			if end < 0 {
 				return nil, bad
 			}
-			steps = append(steps, pathStep{key: p[2:end], index: -1})
-			p = p[end+2:]
+			steps = append(steps, pathStep{key: p[2 : 2+end], index: -1})
+			p = p[end+4:]
 		case p[0] == '[':
 			end := strings.IndexByte(p, ']')
 			n, err := strconv.Atoi(p[1:max(end, 1)])
@@ -114,7 +115,9 @@ func (s pathStep) name() string {
 var operators = []string{"==", "!=", "<", "<=", ">", ">=", "contains"}
 
 // compare compares as numbers when both sides are numbers, else as text.
-// contains looks for the expected text in the value.
+// NaN and infinity are text that is neither above nor below a number, so
+// they pass only == and != rules. contains looks for the expected text in
+// the value.
 func compare(got, op, want string) bool {
 	if op == "contains" {
 		return strings.Contains(got, want)
@@ -123,6 +126,9 @@ func compare(got, op, want string) bool {
 	b, errB := strconv.ParseFloat(want, 64)
 	c := strings.Compare(got, want)
 	if errA == nil && errB == nil {
+		if math.IsNaN(a+b) || math.IsInf(a, 0) || math.IsInf(b, 0) {
+			return (op == "==") == (c == 0) && (op == "==" || op == "!=")
+		}
 		switch {
 		case a < b:
 			c = -1
