@@ -145,9 +145,24 @@ made-up alert** to see how long it takes.
 | Model | Chosen from the models the provider lists (Claude: `GET /v1/models` with the API key; your own server: `GET <server URL>/models`), or typed in when the list cannot be loaded. Claude: blank is `claude-opus-5-5`. Your subscription: `opus`, `sonnet`, `haiku`, or blank for your account's default. Your own server: required. |
 | Timeout | 5 to 300 seconds, 60 by default: how long Eyrie waits for the model to answer. |
 
-**Test with a made-up alert** sends a made-up down alert (a shop website
-answering 502 after slow responses) with the form as it is, saved or not,
-and shows the answer or the error. It then sends the alert, with the
+**Test with a made-up alert** sends one of ten made-up down alerts, picked
+at random, with the form as it is, saved or not, and shows which alert it
+was and the answer, or the error. Each alert comes from a different kind
+of monitor, so you can see how the model answers each:
+
+| Monitor | Type | Alert |
+| --- | --- | --- |
+| Shop website | HTTP(S) | `Status 502 Bad Gateway`, after slow responses |
+| Customer database | PostgreSQL | `FATAL: sorry, too many clients already` |
+| NAS | SNMP storage (NAS) | `Volume 1 degraded, Disk 3 crashed`, after disks ran hotter |
+| Mail relay | SMTP | `Timed out`, after slower and slower greetings |
+| Office DNS | DNS | `No A record for intranet.example.com: NXDOMAIN` |
+| Build server | System resources, on an agent | `Memory is above 90%: 97.8% used`, rising |
+| Nightly backup | Push | `No push within 24 h` |
+| Shop app container | Docker container, on an agent | `Restarting (exit code 137)`, the second time in 20 minutes |
+| Core switch | Ping | `100% packet loss`, after partial loss |
+| Session cache | Redis | `OOM command not allowed when used memory > 'maxmemory'` |
+ It then sends the alert, with the
 answer, to the channel chosen in **Send the test alert to** (at first an
 enabled default channel, or any enabled one): the alert before asking the
 model, then the analysis in its own message, as on a real alert. Choose **Nowhere** to only see it on the page.

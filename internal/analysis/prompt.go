@@ -166,17 +166,135 @@ func latency(d time.Duration) string {
 	return fmt.Sprintf("%.0f ms", ms)
 }
 
-// testPrompt is a made-up alert for the settings page's test.
-var testPrompt = render(
-	store.Monitor{Name: "Shop website", Type: "http", Interval: time.Minute, RetryInterval: time.Minute,
-		Timeout: 48 * time.Second, Retries: 2, Description: "Test alert from Eyrie's settings: made up"},
-	store.Beat{At: time.Date(2027, 1, 15, 8, 30, 0, 0, time.UTC), Status: "down", Message: "Status 502 Bad Gateway"},
-	"", "Eyrie", []check.Fact{{Name: "URL", Value: "https://shop.example.com/health"}, {Name: "Method", Value: "GET"}},
-	[]store.Beat{
-		{At: time.Date(2027, 1, 15, 8, 29, 0, 0, time.UTC), Status: "pending", Latency: -1, Message: "Status 502 Bad Gateway"},
-		{At: time.Date(2027, 1, 15, 8, 28, 0, 0, time.UTC), Status: "up", Latency: 2900 * time.Millisecond, Message: "200 OK"},
-		{At: time.Date(2027, 1, 15, 8, 27, 0, 0, time.UTC), Status: "up", Latency: 1400 * time.Millisecond, Message: "200 OK"},
-		{At: time.Date(2027, 1, 15, 8, 26, 0, 0, time.UTC), Status: "up", Latency: 120 * time.Millisecond, Message: "200 OK"},
-	},
-	store.Totals{Up: 1430, Down: 2, LatencySum: 1430 * 130000, LatencyCount: 1430},
-)
+// TestAlert is a made-up down alert for the settings page's test.
+type TestAlert struct {
+	// Name is the made-up monitor's name, and Message its failed check's.
+	Name, Message string
+	prompt        string
+}
+
+// testAt is when the made-up alerts go down.
+var testAt = time.Date(2027, 1, 15, 8, 30, 0, 0, time.UTC)
+
+// testBeat is a made-up check, ago before the alert; ms below 0: no
+// response time.
+func testBeat(ago time.Duration, status string, ms int, msg string) store.Beat {
+	lat := time.Duration(ms) * time.Millisecond
+	if ms < 0 {
+		lat = -1
+	}
+	return store.Beat{At: testAt.Add(-ago), Status: status, Latency: lat, Message: msg}
+}
+
+func testAlert(m store.Monitor, msg, where string, facts []check.Fact, beats []store.Beat, t store.Totals) TestAlert {
+	m.Description = "Test alert from Eyrie's settings: made up"
+	b := store.Beat{At: testAt, Status: "down", Message: msg}
+	return TestAlert{Name: m.Name, Message: msg, prompt: render(m, b, "", where, facts, beats, t)}
+}
+
+// TestAlerts are the made-up alerts the settings page's test picks from,
+// one of a different kind of monitor each.
+var TestAlerts = []TestAlert{
+	testAlert(store.Monitor{Name: "Shop website", Type: "http", Interval: time.Minute, RetryInterval: time.Minute, Timeout: 48 * time.Second, Retries: 2},
+		"Status 502 Bad Gateway", "Eyrie",
+		[]check.Fact{{Name: "URL", Value: "https://shop.example.com/health"}, {Name: "Method", Value: "GET"}},
+		[]store.Beat{
+			testBeat(time.Minute, "pending", -1, "Status 502 Bad Gateway"),
+			testBeat(2*time.Minute, "up", 2900, "200 OK"),
+			testBeat(3*time.Minute, "up", 1400, "200 OK"),
+			testBeat(4*time.Minute, "up", 120, "200 OK"),
+		},
+		store.Totals{Up: 1430, Down: 2, LatencySum: 1430 * 130000, LatencyCount: 1430}),
+	testAlert(store.Monitor{Name: "Customer database", Type: "postgres", Interval: 30 * time.Second, RetryInterval: 15 * time.Second,
+		Timeout: 10 * time.Second, Retries: 1},
+		"FATAL: sorry, too many clients already (SQLSTATE 53300)", "Eyrie",
+		[]check.Fact{{Name: "Host", Value: "db1.example.com"}, {Name: "Port", Value: "5432"}, {Name: "Database", Value: "shop"}},
+		[]store.Beat{
+			testBeat(15*time.Second, "pending", -1, "FATAL: sorry, too many clients already (SQLSTATE 53300)"),
+			testBeat(45*time.Second, "up", 210, "SELECT 1 answered"),
+			testBeat(75*time.Second, "up", 95, "SELECT 1 answered"),
+			testBeat(105*time.Second, "up", 31, "SELECT 1 answered"),
+		},
+		store.Totals{Up: 2874, Down: 0, LatencySum: 2874 * 28000, LatencyCount: 2874}),
+	testAlert(store.Monitor{Name: "NAS", Type: "snmp-storage", Interval: 5 * time.Minute, RetryInterval: 5 * time.Minute, Timeout: 30 * time.Second},
+		"Volume 1 degraded, Disk 3 crashed", "Eyrie",
+		[]check.Fact{{Name: "Host", Value: "nas.example.com"}, {Name: "Port", Value: "161"}, {Name: "SNMP version", Value: "3"},
+			{Name: "Volumes", Value: "all"}, {Name: "Highest use", Value: "90%"}, {Name: "Highest disk temperature", Value: "50 °C"}},
+		[]store.Beat{
+			testBeat(5*time.Minute, "up", 840, "/volume1: 71% used, 2.2 TB free of 7.6 TB; 2 volumes healthy; 4 disks healthy; hottest disk 48 °C"),
+			testBeat(10*time.Minute, "up", 790, "/volume1: 71% used, 2.2 TB free of 7.6 TB; 2 volumes healthy; 4 disks healthy; hottest disk 47 °C"),
+			testBeat(15*time.Minute, "up", 810, "/volume1: 71% used, 2.2 TB free of 7.6 TB; 2 volumes healthy; 4 disks healthy; hottest disk 44 °C"),
+		},
+		store.Totals{Up: 288, Down: 0, LatencySum: 288 * 800000, LatencyCount: 288}),
+	testAlert(store.Monitor{Name: "Mail relay", Type: "smtp", Interval: time.Minute, RetryInterval: 30 * time.Second, Timeout: 10 * time.Second, Retries: 2},
+		"Timed out", "Eyrie",
+		[]check.Fact{{Name: "Host", Value: "mail.example.com"}, {Name: "Port", Value: "587"}, {Name: "TLS", Value: "STARTTLS"}},
+		[]store.Beat{
+			testBeat(30*time.Second, "pending", -1, "Timed out"),
+			testBeat(time.Minute, "pending", -1, "Timed out"),
+			testBeat(2*time.Minute, "up", 7800, "220 mail.example.com ESMTP"),
+			testBeat(3*time.Minute, "up", 4100, "220 mail.example.com ESMTP"),
+			testBeat(4*time.Minute, "up", 160, "220 mail.example.com ESMTP"),
+		},
+		store.Totals{Up: 1425, Down: 6, LatencySum: 1425 * 150000, LatencyCount: 1425}),
+	testAlert(store.Monitor{Name: "Office DNS", Type: "dns", Interval: time.Minute, RetryInterval: 30 * time.Second, Timeout: 5 * time.Second, Retries: 1},
+		"No A record for intranet.example.com: NXDOMAIN", "Eyrie",
+		[]check.Fact{{Name: "Name", Value: "intranet.example.com"}, {Name: "Record type", Value: "A"},
+			{Name: "Resolver", Value: "192.0.2.53"}, {Name: "Expected", Value: "192.0.2.40"}},
+		[]store.Beat{
+			testBeat(30*time.Second, "pending", -1, "No A record for intranet.example.com: NXDOMAIN"),
+			testBeat(90*time.Second, "up", 3, "A 192.0.2.40"),
+			testBeat(150*time.Second, "up", 2, "A 192.0.2.40"),
+		},
+		store.Totals{Up: 1438, Down: 0, LatencySum: 1438 * 3000, LatencyCount: 1438}),
+	testAlert(store.Monitor{Name: "Build server", Type: "system-resources", Interval: 20 * time.Second, RetryInterval: 20 * time.Second,
+		Timeout: 16 * time.Second, Retries: 2},
+		"Memory is above 90%: 97.8% used", `the agent "builds", on the host build1.example.com`,
+		[]check.Fact{{Name: "CPU limit", Value: "90%"}, {Name: "Memory limit", Value: "90%"}},
+		[]store.Beat{
+			testBeat(20*time.Second, "pending", -1, "Memory is above 90%: 96.5% used"),
+			testBeat(40*time.Second, "pending", -1, "Memory is above 90%: 93.2% used"),
+			testBeat(time.Minute, "up", -1, "CPU 88%, memory 86.1%"),
+			testBeat(80*time.Second, "up", -1, "CPU 74%, memory 79.4%"),
+			testBeat(100*time.Second, "up", -1, "CPU 9%, memory 41.0%"),
+		},
+		store.Totals{Up: 4310, Down: 0, CPUSum: 4310 * 1800, MemorySum: 4310 * 4200, UsageCount: 4310}),
+	testAlert(store.Monitor{Name: "Nightly backup", Type: "push", Interval: 24 * time.Hour, RetryInterval: 24 * time.Hour, Timeout: time.Hour},
+		"No push within 24 h", "Eyrie", nil,
+		[]store.Beat{
+			testBeat(25*time.Hour, "up", -1, "Pushed: backup finished, 412 GB in 2 h 14 min"),
+			testBeat(49*time.Hour, "up", -1, "Pushed: backup finished, 409 GB in 1 h 52 min"),
+		},
+		store.Totals{Up: 1, Down: 0}),
+	testAlert(store.Monitor{Name: "Shop app container", Type: "docker", Interval: 30 * time.Second, RetryInterval: 15 * time.Second,
+		Timeout: 10 * time.Second, Retries: 1},
+		"Restarting (exit code 137)", `the agent "docker", on the host app1.example.com`,
+		[]check.Fact{{Name: "Container", Value: "shop-app"}, {Name: "Docker host", Value: "unix:///var/run/docker.sock"}},
+		[]store.Beat{
+			testBeat(15*time.Second, "pending", -1, "Restarting (exit code 137)"),
+			testBeat(45*time.Second, "up", 6, "Running, healthy"),
+			testBeat(20*time.Minute, "up", 5, "Running, healthy"),
+			testBeat(21*time.Minute, "pending", -1, "Restarting (exit code 137)"),
+			testBeat(22*time.Minute, "up", 5, "Running, healthy"),
+		},
+		store.Totals{Up: 2860, Down: 0, LatencySum: 2860 * 5000, LatencyCount: 2860}),
+	testAlert(store.Monitor{Name: "Core switch", Type: "ping", Interval: time.Minute, RetryInterval: 20 * time.Second, Timeout: 10 * time.Second, Retries: 2},
+		"100% packet loss: 0 of 4 replies", "Eyrie",
+		[]check.Fact{{Name: "Host", Value: "192.0.2.1"}, {Name: "Packets", Value: "4"}},
+		[]store.Beat{
+			testBeat(20*time.Second, "pending", -1, "100% packet loss: 0 of 4 replies"),
+			testBeat(40*time.Second, "pending", -1, "75% packet loss: 1 of 4 replies"),
+			testBeat(time.Minute, "up", 38, "4 of 4 replies"),
+			testBeat(2*time.Minute, "up", 1, "4 of 4 replies"),
+		},
+		store.Totals{Up: 1437, Down: 0, LatencySum: 1437 * 1100, LatencyCount: 1437}),
+	testAlert(store.Monitor{Name: "Session cache", Type: "redis", Interval: time.Minute, RetryInterval: 30 * time.Second, Timeout: 5 * time.Second, Retries: 1},
+		"OOM command not allowed when used memory > 'maxmemory'", "Eyrie",
+		[]check.Fact{{Name: "Host", Value: "cache.example.com"}, {Name: "Port", Value: "6379"}},
+		[]store.Beat{
+			testBeat(30*time.Second, "pending", -1, "OOM command not allowed when used memory > 'maxmemory'"),
+			testBeat(90*time.Second, "up", 2, "PONG"),
+			testBeat(150*time.Second, "up", 1, "PONG"),
+		},
+		store.Totals{Up: 1439, Down: 0, LatencySum: 1439 * 1500, LatencyCount: 1439}),
+}

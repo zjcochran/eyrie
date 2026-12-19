@@ -4,6 +4,7 @@ package api
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 
@@ -150,21 +151,23 @@ func (s *Server) testAnalysis(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	*next.Key() = key
+	alert := analysis.TestAlerts[rand.IntN(len(analysis.TestAlerts))] //nolint:gosec // G404: which made-up alert to test with
 	var sendErr error
 	if c.ID != 0 {
-		sendErr = s.Notifier.TestAlert(r.Context(), c)
+		sendErr = s.Notifier.TestAlert(r.Context(), c, alert.Name, alert.Message)
 	}
-	text, err := s.Analyzer.Test(r.Context(), next)
+	answer, err := s.Analyzer.Test(r.Context(), next, alert)
 	if err != nil {
 		writeJSON(w, http.StatusOK, ssoTest{false, capitalize(err.Error()) + "."})
 		return
 	}
+	text := fmt.Sprintf("Made-up alert: %s is down: %s.\n\n%s", alert.Name, alert.Message, answer)
 	if c.ID == 0 {
 		writeJSON(w, http.StatusOK, ssoTest{true, text})
 		return
 	}
 	if sendErr == nil {
-		sendErr = s.Notifier.TestAnalysis(r.Context(), c, text)
+		sendErr = s.Notifier.TestAnalysis(r.Context(), c, alert.Name, alert.Message, answer)
 	}
 	if sendErr != nil {
 		writeJSON(w, http.StatusOK, ssoTest{false, fmt.Sprintf("%s\n\nSending to %s failed: %s.", text, c.Name, sendErr)})

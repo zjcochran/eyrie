@@ -100,7 +100,8 @@ func TestAnalysisTest(t *testing.T) {
 		!strings.Contains(res.Message, "database is likely stopped") {
 		t.Errorf("local %+v", res)
 	}
-	if p := <-e.prompts; !strings.Contains(p, "Shop website") {
+	if p := <-e.prompts; !strings.Contains(p, "Test alert from Eyrie's settings: made up") ||
+		!strings.HasPrefix(res.Message, "Made-up alert: ") || !strings.Contains(p, "Monitor: "+strings.TrimPrefix(strings.SplitN(res.Message, " is down: ", 2)[0], "Made-up alert: ")) {
 		t.Errorf("prompt %q", p)
 	}
 	e.answer.Store(`{"error":{"message":"model \"llama3.2\" not found, try pulling it first"}}`)
@@ -118,7 +119,7 @@ func TestAnalysisTest(t *testing.T) {
 	e.analyzer.APIURL = srv.URL
 	admin.call("PUT", "/api/v1/settings/analysis", map[string]any{"provider": "api", "timeout_s": 10, "api_key": "sk-ant-api03-k"}, nil)
 	if admin.call("POST", "/api/v1/settings/analysis/test", map[string]any{"provider": "api", "timeout_s": 10}, &res); !res.OK ||
-		res.Message != "Upstream down." || gotKey != "sk-ant-api03-k" {
+		!strings.HasPrefix(res.Message, "Made-up alert: ") || !strings.HasSuffix(res.Message, ".\n\nUpstream down.") || gotKey != "sk-ant-api03-k" {
 		t.Errorf("api %+v %q", res, gotKey)
 	}
 	if code, _ := admin.errorOf("POST", "/api/v1/settings/analysis/test", map[string]any{"provider": "api", "timeout_s": 10, "clear_api_key": true}); code != http.StatusUnprocessableEntity {

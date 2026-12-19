@@ -359,10 +359,10 @@ func TestTestAlert(t *testing.T) {
 	n := newNotifier(t)
 	r := newReceiver(t)
 	c := Channel{ID: 3, Name: "Hook", Kind: KindWebhook, URL: r.srv.URL}
-	if err := n.TestAlert(context.Background(), c); err != nil {
+	if err := n.TestAlert(context.Background(), c, "Shop website", "Status 502 Bad Gateway"); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.TestAnalysis(context.Background(), c, "Upstream down."); err != nil {
+	if err := n.TestAnalysis(context.Background(), c, "Shop website", "Status 502 Bad Gateway", "Upstream down."); err != nil {
 		t.Fatal(err)
 	}
 	var down, analysis Message
