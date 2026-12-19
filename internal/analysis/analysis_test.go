@@ -267,3 +267,23 @@ func TestShorten(t *testing.T) {
 		t.Errorf("%q", Shorten("héllo wörld", 7))
 	}
 }
+
+// The test picks from ten made-up alerts, each of another type, with
+// their own monitor and message.
+func TestTestAlerts(t *testing.T) {
+	if len(TestAlerts) != 10 {
+		t.Fatalf("%d made-up alerts", len(TestAlerts))
+	}
+	names, types := map[string]bool{}, map[string]bool{}
+	for _, a := range TestAlerts {
+		typ := strings.TrimSuffix(strings.SplitN(strings.SplitN(a.prompt, "Monitor: "+a.Name+" (", 2)[1], "\n", 2)[0], ")")
+		if names[a.Name] || types[typ] || !strings.Contains(a.prompt, "Alert: down at 2027-01-15T08:30:00Z: "+a.Message+"\n") ||
+			!strings.Contains(a.prompt, "Description: Test alert from Eyrie's settings: made up\n") {
+			t.Errorf("%s (%s):\n%s", a.Name, typ, a.prompt)
+		}
+		names[a.Name], types[typ] = true, true
+	}
+	if TestAlerts[0].Message != "Status 502 Bad Gateway" {
+		t.Errorf("first %+v", TestAlerts[0])
+	}
+}

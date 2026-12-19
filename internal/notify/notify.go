@@ -368,25 +368,26 @@ func (n *Notifier) Test(ctx context.Context, c Channel) error {
 	})
 }
 
-// TestAlert sends a channel the made-up down alert of the alert analysis
-// test, as Test sends its message.
-func (n *Notifier) TestAlert(ctx context.Context, c Channel) error {
+// TestAlert sends a channel a made-up down alert of the alert analysis
+// test, of the monitor name with the check's message msg, as Test sends
+// its message.
+func (n *Notifier) TestAlert(ctx context.Context, c Channel, name, msg string) error {
 	n.init()
-	return n.sendTest(ctx, c, testDown())
+	return n.sendTest(ctx, c, testDown(name, msg))
 }
 
 // TestAnalysis sends a channel the analysis that follows TestAlert's alert.
-func (n *Notifier) TestAnalysis(ctx context.Context, c Channel, text string) error {
+func (n *Notifier) TestAnalysis(ctx context.Context, c Channel, name, msg, text string) error {
 	n.init()
-	m := analysisMessage(testDown(), text)
+	m := analysisMessage(testDown(name, msg), text)
 	m.Event = "test"
 	return n.sendTest(ctx, c, m)
 }
 
-func testDown() Message {
+func testDown(name, msg string) Message {
 	return Message{
-		Event: "test", Title: "Shop website is down (test)", Priority: 4, Time: time.Now().UTC(),
-		Text: "Status 502 Bad Gateway. A made-up alert from the alert analysis settings.",
+		Event: "test", Title: name + " is down (test)", Priority: 4, Time: time.Now().UTC(),
+		Text: msg + ". A made-up alert from the alert analysis settings.",
 	}
 }
 

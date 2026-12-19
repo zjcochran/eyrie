@@ -242,7 +242,7 @@ func TestClaudeCode(t *testing.T) {
 		gotDir, gotEnv, gotStdin, gotName, gotArgs = dir, env, stdin, name, args
 		return []byte(`{"type":"result","subtype":"success","is_error":false,"result":"Check the proxy."}` + "\n"), nil
 	}
-	text, err := a.Test(context.Background(), Settings{Provider: ProviderClaudeCode, Model: "opus", TimeoutS: 5})
+	text, err := a.Test(context.Background(), Settings{Provider: ProviderClaudeCode, Model: "opus", TimeoutS: 5}, TestAlerts[0])
 	if err != nil || text != "Check the proxy." {
 		t.Fatalf("%q %v", text, err)
 	}
@@ -281,18 +281,18 @@ func TestClaudeCodeErrors(t *testing.T) {
 		a.Run = func(context.Context, string, []string, []byte, string, ...string) ([]byte, error) {
 			return []byte(tc.out), tc.err
 		}
-		if _, err := a.Test(context.Background(), Settings{Provider: ProviderClaudeCode, TimeoutS: 5}); err == nil ||
+		if _, err := a.Test(context.Background(), Settings{Provider: ProviderClaudeCode, TimeoutS: 5}, TestAlerts[0]); err == nil ||
 			!strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%q %v: %v", tc.out, tc.err, err)
 		}
 	}
 	a := newAnalyzer(t)
-	if _, err := a.Test(context.Background(), Settings{Provider: ProviderClaudeCode, TimeoutS: 5}); err == nil ||
+	if _, err := a.Test(context.Background(), Settings{Provider: ProviderClaudeCode, TimeoutS: 5}, TestAlerts[0]); err == nil ||
 		!strings.Contains(err.Error(), "EYRIE_CLAUDE_CODE=true") {
 		t.Errorf("off: %v", err)
 	}
 	a.Claude = newClaudeCode(t, newReleases(t))
-	if _, err := a.Test(context.Background(), Settings{Provider: ProviderClaudeCode, TimeoutS: 5}); err == nil ||
+	if _, err := a.Test(context.Background(), Settings{Provider: ProviderClaudeCode, TimeoutS: 5}, TestAlerts[0]); err == nil ||
 		!strings.Contains(err.Error(), "not finished") {
 		t.Errorf("downloading: %v", err)
 	}

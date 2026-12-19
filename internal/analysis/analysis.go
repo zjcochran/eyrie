@@ -233,10 +233,10 @@ func (a *Analyzer) Analyze(m store.Monitor, b store.Beat) string {
 
 // Test asks the model about a made-up alert with settings s, whose API
 // keys are in clear, and returns the answer.
-func (a *Analyzer) Test(ctx context.Context, s Settings) (string, error) {
+func (a *Analyzer) Test(ctx context.Context, s Settings, alert TestAlert) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, a.timeout(s))
 	defer cancel()
-	text, err := a.askKey(ctx, s, *s.Key(), testPrompt)
+	text, err := a.askKey(ctx, s, *s.Key(), alert.prompt)
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("no answer within %d s", s.TimeoutS)
 	}

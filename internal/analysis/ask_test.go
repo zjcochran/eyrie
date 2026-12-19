@@ -80,18 +80,18 @@ func TestAPIErrors(t *testing.T) {
 	for _, c := range cases {
 		a := newAnalyzer(t)
 		a.APIURL = newFakeAPI(t, c.status, c.body).srv.URL
-		if _, err := a.Test(context.Background(), Settings{Provider: ProviderAPI, APIKey: "k", TimeoutS: 5}); err == nil ||
+		if _, err := a.Test(context.Background(), Settings{Provider: ProviderAPI, APIKey: "k", TimeoutS: 5}, TestAlerts[0]); err == nil ||
 			!strings.Contains(err.Error(), c.want) {
 			t.Errorf("%d %s: %v", c.status, c.body, err)
 		}
 	}
 	a := newAnalyzer(t)
 	a.APIURL = "http://[::1]:namedport"
-	if _, err := a.Test(context.Background(), Settings{Provider: ProviderAPI, TimeoutS: 5}); err == nil {
+	if _, err := a.Test(context.Background(), Settings{Provider: ProviderAPI, TimeoutS: 5}, TestAlerts[0]); err == nil {
 		t.Error("bad URL")
 	}
 	a.APIURL, a.Client = "", &http.Client{Transport: failing{}}
-	if _, err := a.Test(context.Background(), Settings{Provider: ProviderAPI, TimeoutS: 5}); err == nil || !strings.Contains(err.Error(), "api.anthropic.com") {
+	if _, err := a.Test(context.Background(), Settings{Provider: ProviderAPI, TimeoutS: 5}, TestAlerts[0]); err == nil || !strings.Contains(err.Error(), "api.anthropic.com") {
 		t.Errorf("default URL: %v", err)
 	}
 }
@@ -112,7 +112,7 @@ func TestAnalyzeFailures(t *testing.T) {
 	if got := a.Analyze(m, store.Beat{At: t0, Status: "down"}); got != "" || time.Since(start) > 5*time.Second {
 		t.Errorf("slow answer %q after %s", got, time.Since(start))
 	}
-	if _, err := a.Test(context.Background(), s); err == nil || !strings.Contains(err.Error(), "within 5 s") {
+	if _, err := a.Test(context.Background(), s, TestAlerts[0]); err == nil || !strings.Contains(err.Error(), "within 5 s") {
 		t.Errorf("test timeout: %v", err)
 	}
 	// A key that does not open fails before any request.
@@ -195,7 +195,7 @@ func TestLocal(t *testing.T) {
 		t.Errorf("body %+v", got)
 	}
 	// Without a key, no Authorization header.
-	text, err := a.Test(context.Background(), Settings{Provider: ProviderLocal, BaseURL: srv.URL, Model: "llama3.2", TimeoutS: 5})
+	text, err := a.Test(context.Background(), Settings{Provider: ProviderLocal, BaseURL: srv.URL, Model: "llama3.2", TimeoutS: 5}, TestAlerts[0])
 	if err != nil || text != "Check the proxy." || req.Header.Get("Authorization") != "" ||
 		!strings.Contains(got.Messages[1].Content, "Status 502 Bad Gateway") {
 		t.Errorf("test %q %v %v", text, err, req.Header)
@@ -219,14 +219,14 @@ func TestLocalErrors(t *testing.T) {
 	for _, c := range cases {
 		a := newAnalyzer(t)
 		srv, _, _ := fakeServer(t, c.status, c.body)
-		if _, err := a.Test(context.Background(), Settings{Provider: ProviderLocal, BaseURL: srv.URL, Model: "m", TimeoutS: 5}); err == nil ||
+		if _, err := a.Test(context.Background(), Settings{Provider: ProviderLocal, BaseURL: srv.URL, Model: "m", TimeoutS: 5}, TestAlerts[0]); err == nil ||
 			!strings.Contains(err.Error(), c.want) {
 			t.Errorf("%d %s: %v", c.status, c.body, err)
 		}
 	}
 	a := newAnalyzer(t)
 	a.Client = &http.Client{Transport: failing{}}
-	if _, err := a.Test(context.Background(), Settings{Provider: ProviderLocal, BaseURL: "http://192.0.2.20:11434/v1", Model: "m", TimeoutS: 5}); err == nil ||
+	if _, err := a.Test(context.Background(), Settings{Provider: ProviderLocal, BaseURL: "http://192.0.2.20:11434/v1", Model: "m", TimeoutS: 5}, TestAlerts[0]); err == nil ||
 		!strings.Contains(err.Error(), "192.0.2.20:11434/v1/chat/completions") {
 		t.Errorf("offline: %v", err)
 	}
