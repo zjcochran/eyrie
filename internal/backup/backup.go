@@ -123,22 +123,50 @@ const (
 
 // Encode writes snap as an encrypted backup file.
 func Encode(w io.Writer, meta Meta, snap store.Snapshot, passphrase string) error {
+	var history func(io.Writer) error
+	if snap.History != nil {
+		history = func(w io.Writer) error { return json.NewEncoder(w).Encode(snap.History) }
+	}
+	return EncodeStream(w, meta, snap.Config, history, passphrase)
+}
+
+// EncodeStream writes an encrypted backup file of config and, when history
+// is not nil, the history it writes as JSON (store.Snapshot.History; see
+// store.ExportTo). The history is compressed as it is written, so what is
+// held in memory is the compressed backup, never its rows: at most the
+// size of the largest file Decode reads.
+func EncodeStream(w io.Writer, meta Meta, config map[string][]store.Row, history func(io.Writer) error, passphrase string) error {
 	if len(passphrase) < MinPassphrase {
 		return fmt.Errorf("the passphrase must be at least %d characters", MinPassphrase)
 	}
-	// Decode reads at most maxDecoded bytes of the payload and maxFile of
-	// the file, whose data is in base64: more than either is refused here.
-	var plain bytes.Buffer
-	zw := gzip.NewWriter(&plain)
-	if err := json.NewEncoder(&capWriter{w: zw, limit: maxDecoded}).Encode(payload{Meta: meta, Data: snap}); err != nil {
+	plain, err := pack(meta, config, history)
+	if err != nil {
 		return err
+	}
+	return seal(w, meta, plain, passphrase)
+}
+
+// pack compresses the payload: the metadata, the configuration and the
+// history as it comes. Decode reads at most maxDecoded bytes of the
+// payload and maxFile of the file, whose data is in base64: more than
+// either is refused here, as soon as it is passed.
+func pack(meta Meta, config map[string][]store.Row, history func(io.Writer) error) (*bytes.Buffer, error) {
+	sealedMax := (maxFile - fileOverhead) / 4 * 3
+	plain := &bytes.Buffer{}
+	zw := gzip.NewWriter(&capWriter{w: plain, limit: sealedMax - gcmTag})
+	if err := writePayload(&capWriter{w: zw, limit: maxDecoded}, meta, config, history); err != nil {
+		return nil, err
 	}
 	if err := zw.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	if sealed := int64(plain.Len()) + 16; int64(base64.StdEncoding.EncodedLen(int(sealed)))+fileOverhead > maxFile {
-		return ErrTooLarge
-	}
+	return plain, nil
+}
+
+// seal encrypts a packed payload and writes the backup file. It is
+// encrypted in place and written in base64 piece by piece: no second and
+// third copy of the backup.
+func seal(w io.Writer, meta Meta, plain *bytes.Buffer, passphrase string) error {
 	kdf := KDF{Name: "argon2id", Salt: make([]byte, 16), Time: kdfTime, Memory: kdfMemory, Threads: kdfThreads}
 	rand.Read(kdf.Salt)
 	aead, err := newAEAD(passphrase, kdf)
@@ -147,11 +175,57 @@ func Encode(w io.Writer, meta Meta, snap store.Snapshot, passphrase string) erro
 	}
 	nonce := make([]byte, aead.NonceSize())
 	rand.Read(nonce)
-	f := file{
-		Format: FormatName, Version: Version, Meta: meta, KDF: kdf, Nonce: nonce,
-		Data: aead.Seal(nil, nonce, plain.Bytes(), []byte(FormatName)),
+	plain.Grow(gcmTag)
+	sealed := aead.Seal(plain.Bytes()[:0], nonce, plain.Bytes(), []byte(FormatName))
+	head, err := json.Marshal(file{Format: FormatName, Version: Version, Meta: meta, KDF: kdf, Nonce: nonce})
+	if err != nil {
+		return err
 	}
-	return json.NewEncoder(w).Encode(f)
+	// head ends in `"data":null}`: the data takes the place of null.
+	head = append(bytes.TrimSuffix(head, []byte("null}")), '"')
+	if _, err := w.Write(head); err != nil {
+		return err
+	}
+	enc := base64.NewEncoder(base64.StdEncoding, w)
+	if _, err := enc.Write(sealed); err != nil {
+		return err
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, "\"}\n")
+	return err
+}
+
+// gcmTag is the length AES-GCM adds to what it encrypts.
+const gcmTag = 16
+
+// writePayload writes the JSON of payload: the metadata, the configuration
+// and the history as it comes.
+func writePayload(w io.Writer, meta Meta, config map[string][]store.Row, history func(io.Writer) error) error {
+	m, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	c, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	for _, part := range [][]byte{[]byte(`{"meta":`), m, []byte(`,"data":{"config":`), c} {
+		if _, err := w.Write(part); err != nil {
+			return err
+		}
+	}
+	if history != nil {
+		if _, err := io.WriteString(w, `,"history":`); err != nil {
+			return err
+		}
+		if err := history(w); err != nil {
+			return err
+		}
+	}
+	_, err = io.WriteString(w, "}}\n")
+	return err
 }
 
 // Decode reads an encrypted backup file.

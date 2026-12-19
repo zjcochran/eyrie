@@ -202,8 +202,11 @@
   .figures {
     font-size: 0.85rem;
   }
+  /* A day's bar tells its uptime by its height as well as its colour: full
+     when up, lower when partly down, lowest when down, a line with no data. */
   .days {
     display: flex;
+    align-items: flex-end;
     gap: 1px;
     height: 1.6rem;
     margin-top: 0.35rem;
@@ -211,16 +214,20 @@
   .day {
     flex: 1;
     min-width: 1px;
+    height: 12%;
     border-radius: 1px;
     background: var(--border);
   }
   .day.up {
+    height: 100%;
     background: var(--up);
   }
   .day.part {
+    height: 65%;
     background: var(--pending);
   }
   .day.down {
+    height: 35%;
     background: var(--down);
   }
   .incident h3 {

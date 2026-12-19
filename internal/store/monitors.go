@@ -120,6 +120,13 @@ func (s *Store) CreateMonitor(ctx context.Context, m Monitor, now time.Time) (Mo
 // UpdateMonitor saves a monitor's settings. Its type cannot change. A
 // monitor moved to another group goes after everything there.
 func (s *Store) UpdateMonitor(ctx context.Context, m Monitor, now time.Time) (Monitor, error) {
+	return s.UpdateMonitorWith(ctx, m, now, nil, nil)
+}
+
+// UpdateMonitorWith is UpdateMonitor that also replaces the monitor's
+// channels and tags, each when not nil, as SetMonitorChannels and
+// SetMonitorTags do: all of it is saved, or none of it.
+func (s *Store) UpdateMonitorWith(ctx context.Context, m Monitor, now time.Time, channels *[]int64, tags *[]MonitorTag) (Monitor, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Monitor{}, err
@@ -158,6 +165,16 @@ func (s *Store) UpdateMonitor(ctx context.Context, m Monitor, now time.Time) (Mo
 	}
 	if err != nil {
 		return Monitor{}, err
+	}
+	if channels != nil {
+		if err := s.setMonitorChannels(ctx, tx, m.ID, *channels); err != nil {
+			return Monitor{}, err
+		}
+	}
+	if tags != nil {
+		if err := s.setMonitorTags(ctx, tx, m.ID, *tags); err != nil {
+			return Monitor{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Monitor{}, err

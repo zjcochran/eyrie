@@ -157,6 +157,14 @@ func (s *Store) SetMonitorTags(ctx context.Context, monitorID int64, tags []Moni
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+	if err := s.setMonitorTags(ctx, tx, monitorID, tags); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// setMonitorTags is SetMonitorTags inside a transaction.
+func (s *Store) setMonitorTags(ctx context.Context, tx *sql.Tx, monitorID int64, tags []MonitorTag) error {
 	if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM monitor_tags WHERE monitor_id = ?`), monitorID); err != nil {
 		return err
 	}
@@ -182,5 +190,5 @@ func (s *Store) SetMonitorTags(ctx context.Context, monitorID int64, tags []Moni
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }

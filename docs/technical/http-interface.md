@@ -292,7 +292,7 @@ The keys themselves are never returned. `claude_code` is `null` unless
 | `GET /api/v1/monitors/{id}/hours?days=<n>` | read | | `200` `[{"start","up","down","avg_latency_ms","avg_usage","avg_value"}]`: hourly counts for the last `n` days (default 7, most 35), oldest first; hours without checks are left out; as last worked out in the background (empty before the first time). `avg_usage` (`{"cpu","memory"}`, the mean use) only for hours with system-resources checks; `avg_value`, the mean of the heartbeats' `value`, only for hours with one |
 | `GET /api/v1/monitors/{id}/storage?days=<n>` | read | | `200` `{"at","device","history":[{"at","volumes":{"<mount point>":<percent used>},"temps":{"<disk>":<°C>}}]}`: what an `snmp-storage` monitor's last check read of its NAS (`device`, as in the [agent protocol](agent-protocol.md#discovery); `at` and `device` are `null` before the first check), and its samples in the last `n` days (default 1, most 35), at most 300 spread over them, oldest first |
 | `POST /api/v1/monitors` | admin | [monitor settings](#monitor-settings) | `201` monitor. `422` with the reason for a bad setting. |
-| `PUT /api/v1/monitors/{id}` | admin | monitor settings; `type` may be left out but not changed | `200` monitor |
+| `PUT /api/v1/monitors/{id}` | admin | monitor settings; `type` may be left out but not changed | `200` monitor. The monitor, its channels and its tags are saved together: `422` for a channel or tag that does not exist changes nothing |
 | `DELETE /api/v1/monitors/{id}` | admin | | `204`, with its heartbeats and stats |
 | `POST /api/v1/monitors/{id}/pause` | admin | | `200` monitor, paused |
 | `POST /api/v1/monitors/{id}/resume` | admin | | `200` monitor, checked at once |

@@ -4,6 +4,7 @@ package backup
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -95,15 +96,26 @@ func (b *Backups) Write(ctx context.Context, w io.Writer, history, passphrase st
 	if err != nil {
 		return Meta{}, err
 	}
-	snap, err := b.Store.Export(ctx, include, since)
+	meta := Meta{AppVersion: b.Version, Schema: schema, Database: string(b.Store.Dialect()), Created: now.UTC(), History: label}
+	// The history goes from the database into the compressed backup row
+	// by row; the read of the database ends before the file is encrypted
+	// and written, which can take as long as a download does.
+	var plain *bytes.Buffer
+	err = b.Store.ExportTo(ctx, since, func(config map[string][]store.Row, history func(io.Writer) error) error {
+		if err := Unseal(store.Snapshot{Config: config}, b.Secrets); err != nil {
+			return fmt.Errorf("cannot open a stored secret: %w", err)
+		}
+		if !include {
+			history = nil
+		}
+		var err error
+		plain, err = pack(meta, config, history)
+		return err
+	})
 	if err != nil {
 		return Meta{}, err
 	}
-	if err := Unseal(snap, b.Secrets); err != nil {
-		return Meta{}, fmt.Errorf("cannot open a stored secret: %w", err)
-	}
-	meta := Meta{AppVersion: b.Version, Schema: schema, Database: string(b.Store.Dialect()), Created: now.UTC(), History: label}
-	return meta, Encode(w, meta, snap, passphrase)
+	return meta, seal(w, meta, plain, passphrase)
 }
 
 // Read decodes a backup file for a restore, with its secrets sealed with

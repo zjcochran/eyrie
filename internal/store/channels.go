@@ -205,6 +205,14 @@ func (s *Store) SetMonitorChannels(ctx context.Context, monitorID int64, ids []i
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+	if err := s.setMonitorChannels(ctx, tx, monitorID, ids); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// setMonitorChannels is SetMonitorChannels inside a transaction.
+func (s *Store) setMonitorChannels(ctx context.Context, tx *sql.Tx, monitorID int64, ids []int64) error {
 	if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM monitor_channels WHERE monitor_id = ?`), monitorID); err != nil {
 		return err
 	}
@@ -222,5 +230,5 @@ func (s *Store) SetMonitorChannels(ctx context.Context, monitorID int64, ids []i
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }

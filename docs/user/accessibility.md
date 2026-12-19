@@ -229,6 +229,8 @@ status dots, heartbeat bars and charts are still read in words (see
 [Always on](#always-on)),
 and each monitor's bar of days as its uptime and the number of days not
 fully up ("Uptime of the last 90 days: 99.95%. Not fully up on 2 days.").
+A day's bar is lower the less the monitor was up, so it does not rely on
+its colour.
 
 ## Text size
 

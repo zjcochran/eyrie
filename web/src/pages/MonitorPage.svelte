@@ -209,19 +209,28 @@
 
   // The push URL as shown, to select when it cannot be copied.
   let urlBox = $state<HTMLElement>();
-  // copy puts the text on the clipboard. Browsers allow that only over HTTPS
-  // (or on localhost): otherwise, or when it is refused, the URL is selected
-  // and the notice says to copy it by hand.
+  // copy puts the text on the clipboard. Browsers offer the clipboard only
+  // over HTTPS (or on localhost): otherwise, or when it is refused, the URL
+  // is selected and copied the older way; where that fails too, it stays
+  // selected and the notice says to copy it by hand.
   function copy(text: string) {
-    const byHand = () => {
+    const selected = () => {
       if (urlBox) getSelection()?.selectAllChildren(urlBox);
-      notice = { ok: false, text: 'Could not copy from here: the URL is selected, copy it by hand (Ctrl+C or ⌘C).' };
+      let done = false;
+      try {
+        done = urlBox !== undefined && document.execCommand('copy');
+      } catch {
+        // Not allowed here.
+      }
+      notice = done
+        ? { ok: true, text: 'Copied.' }
+        : { ok: false, text: 'Could not copy from here: the URL is selected, copy it by hand (Ctrl+C or ⌘C).' };
     };
     if (!navigator.clipboard) {
-      byHand();
+      selected();
       return;
     }
-    navigator.clipboard.writeText(text).then(() => (notice = { ok: true, text: 'Copied.' }), byHand);
+    navigator.clipboard.writeText(text).then(() => (notice = { ok: true, text: 'Copied.' }), selected);
   }
 </script>
 
